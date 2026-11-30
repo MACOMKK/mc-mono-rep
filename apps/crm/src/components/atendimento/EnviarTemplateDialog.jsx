@@ -15,22 +15,27 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 
 // Generico de proposito: nao conhece nenhum template especifico. A Meta devolve cada template com
-// o texto cru (ex.: "Ola {{1}}, seu pedido {{2}} esta pronto.") -- extrai os placeholders {{n}}
-// de HEADER/BODY por regex e monta um campo de input por numero encontrado, na ordem em que
-// aparecem. Funciona pra qualquer template aprovado, sem precisar editar codigo quando a conta
+// o texto cru, tanto no formato posicional (ex.: "Ola {{1}}, seu pedido {{2}} esta pronto.")
+// quanto no formato nomeado (parameter_format: NAMED, ex.: "Ola {{nome_cliente}}") -- extrai os
+// placeholders de HEADER/BODY por regex e monta um campo de input por chave encontrada, na ordem
+// em que aparecem no texto (nao ordenar por valor numerico, que so faz sentido no formato
+// posicional). Funciona pra qualquer template aprovado, sem precisar editar codigo quando a conta
 // ganha/perde templates no WhatsApp Manager.
 function extrairPlaceholders(texto) {
   if (!texto) return [];
-  const numeros = new Set();
-  for (const match of texto.matchAll(/\{\{\s*(\d+)\s*\}\}/g)) {
-    numeros.add(Number(match[1]));
+  const chaves = [];
+  for (const match of texto.matchAll(/\{\{\s*([A-Za-z_][A-Za-z0-9_]*|\d+)\s*\}\}/g)) {
+    if (!chaves.includes(match[1])) chaves.push(match[1]);
   }
-  return Array.from(numeros).sort((a, b) => a - b);
+  return chaves;
 }
 
 function preencherPlaceholders(texto, valores) {
   if (!texto) return '';
-  return texto.replace(/\{\{\s*(\d+)\s*\}\}/g, (_match, numero) => valores[Number(numero)] || `{{${numero}}}`);
+  return texto.replace(
+    /\{\{\s*([A-Za-z_][A-Za-z0-9_]*|\d+)\s*\}\}/g,
+    (_match, chave) => valores[chave] || `{{${chave}}}`,
+  );
 }
 
 // So HEADER (quando e' texto) e BODY costumam ter variavel preenchivel pelo atendente; FOOTER e'
@@ -79,22 +84,31 @@ export default function EnviarTemplateDialog({ open, onOpenChange, onEnviar }) {
   );
 
   const placeholdersPorComponente = useMemo(
-    () => camposPreenchiveis.map((component) => ({ component, numeros: extrairPlaceholders(component.text) })),
+    () => camposPreenchiveis.map((component) => ({ component, chaves: extrairPlaceholders(component.text) })),
     [camposPreenchiveis],
   );
 
-  const todosPlaceholdersPreenchidos = placeholdersPorComponente.every(({ numeros }) =>
-    numeros.every((numero) => String(valores[numero] || '').trim()),
+  const todosPlaceholdersPreenchidos = placeholdersPorComponente.every(({ chaves }) =>
+    chaves.every((chave) => String(valores[chave] || '').trim()),
   );
 
   const handleConfirmar = () => {
     if (!templateSelecionado) return;
 
+    // "type" chega em maiusculo da listagem da Meta (BODY/HEADER), mas o endpoint de ENVIO exige
+    // minusculo -- sem isso a Meta nao reconhece o componente e devolve #132000 (number of
+    // parameters does not match) mesmo com os parametros certos.
     const components = placeholdersPorComponente
-      .filter(({ numeros }) => numeros.length > 0)
-      .map(({ component, numeros }) => ({
-        type: component.type,
-        parameters: numeros.map((numero) => ({ type: 'text', text: String(valores[numero] || '') })),
+      .filter(({ chaves }) => chaves.length > 0)
+      .map(({ component, chaves }) => ({
+        type: component.type.toLowerCase(),
+        // parameter_name so' entra pra template com parameter_format NAMED ({{nome_cliente}});
+        // formato posicional ({{1}}) nao usa parameter_name, so' a ordem do array importa.
+        parameters: chaves.map((chave) => ({
+          type: 'text',
+          text: String(valores[chave] || ''),
+          ...(/^\d+$/.test(chave) ? {} : { parameter_name: chave }),
+        })),
       }));
 
     const previewTexto = camposPreenchiveis
@@ -159,19 +173,19 @@ export default function EnviarTemplateDialog({ open, onOpenChange, onEnviar }) {
               ))}
             </div>
 
-            {placeholdersPorComponente.flatMap(({ numeros }) => numeros).length === 0 ? (
+            {placeholdersPorComponente.flatMap(({ chaves }) => chaves).length === 0 ? (
               <p className="text-xs text-muted-foreground">Este template não tem variáveis a preencher.</p>
             ) : (
-              placeholdersPorComponente.map(({ component, numeros }) =>
-                numeros.map((numero) => (
-                  <div key={`${component.type}-${numero}`} className="space-y-1.5">
-                    <Label htmlFor={`template-var-${component.type}-${numero}`}>
-                      Variável {'{{'}{numero}{'}}'} ({component.type === 'HEADER' ? 'cabeçalho' : 'corpo'})
+              placeholdersPorComponente.map(({ component, chaves }) =>
+                chaves.map((chave) => (
+                  <div key={`${component.type}-${chave}`} className="space-y-1.5">
+                    <Label htmlFor={`template-var-${component.type}-${chave}`}>
+                      Variável {'{{'}{chave}{'}}'} ({component.type === 'HEADER' ? 'cabeçalho' : 'corpo'})
                     </Label>
                     <Input
-                      id={`template-var-${component.type}-${numero}`}
-                      value={valores[numero] || ''}
-                      onChange={(event) => setValores((atual) => ({ ...atual, [numero]: event.target.value }))}
+                      id={`template-var-${component.type}-${chave}`}
+                      value={valores[chave] || ''}
+                      onChange={(event) => setValores((atual) => ({ ...atual, [chave]: event.target.value }))}
                     />
                   </div>
                 )),

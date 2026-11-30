@@ -100,7 +100,7 @@ export async function listWhatsappTemplatesMeta(wabaId: string, token: string) {
   let response: Response;
   try {
     response = await fetch(
-      `https://graph.facebook.com/v20.0/${wabaId}/message_templates?fields=name,language,status,category,components&limit=200`,
+      `https://graph.facebook.com/v20.0/${wabaId}/message_templates?fields=name,language,status,category,components,parameter_format&limit=200`,
       {
         headers: { Authorization: `Bearer ${token}` },
         signal: AbortSignal.timeout(WHATSAPP_SEND_TIMEOUT_MS),
