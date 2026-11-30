@@ -461,5 +461,14 @@ export const financeiroApi = {
     async marcarTodasLidas() {
       await invokeServicos({ action: 'marcar_todas_notificacoes_lidas' });
     },
+    preferencias: {
+      async list() {
+        const result = await invokeServicos({ action: 'list_preferencias_notificacao' });
+        return result.rows || [];
+      },
+      async set(modulo, push_ativo) {
+        await invokeServicos({ action: 'set_preferencia_notificacao', modulo, push_ativo });
+      },
+    },
   },
 };

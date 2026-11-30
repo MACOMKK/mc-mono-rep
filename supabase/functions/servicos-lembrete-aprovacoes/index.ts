@@ -7,6 +7,7 @@
 import { buildCorsHeaders } from '../_shared/cors.ts';
 import { sendPushToColaborador } from '../_shared/push.ts';
 import { createSql } from '../_shared/db.ts';
+import { filtrarPushAtivo } from '../_shared/servicos-notificacoes.ts';
 
 const SERVICOS_SCHEMA = 'gestao_servicos';
 const SERVICOS_SYSTEM_SLUG = 'servicos';
@@ -80,11 +81,14 @@ Deno.serve(async (request) => {
         [row.aprovador_destino_id, mensagem, `/aprovacoes?sol=${row.id}`, String(row.id), titulo],
       );
 
-      await sendPushToColaborador(sql, SERVICOS_SYSTEM_SLUG, String(row.aprovador_destino_id), {
-        title: titulo,
-        body: mensagem,
-        url: `/aprovacoes?sol=${row.id}`,
-      }).catch((error) => console.error('sendPushToColaborador failed:', error));
+      const podeReceberPush = await filtrarPushAtivo(sql, [String(row.aprovador_destino_id)], 'financeiro');
+      if (podeReceberPush.length) {
+        await sendPushToColaborador(sql, SERVICOS_SYSTEM_SLUG, String(row.aprovador_destino_id), {
+          title: titulo,
+          body: mensagem,
+          url: `/aprovacoes?sol=${row.id}`,
+        }).catch((error) => console.error('sendPushToColaborador failed:', error));
+      }
 
       await sql.unsafe(
         `update ${SERVICOS_SCHEMA}.solicitacoes_pagamento set lembrete_aprovador_em = now() where id = $1;`,

@@ -2,6 +2,7 @@ import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.4';
 import { createSql, withTransaction } from '../_shared/db.ts';
 import { buildCorsHeaders } from '../_shared/cors.ts';
 import { sendPushToColaborador } from '../_shared/push.ts';
+import { filtrarPushAtivo } from '../_shared/servicos-notificacoes.ts';
 import { proximaDataUtil } from '../_shared/diasUteis.ts';
 import { CLEAR_MUST_CHANGE_PASSWORD_SQL, mapMustChangePassword } from '../_shared/auth.ts';
 import { enqueueEmail } from '../_shared/email.ts';
@@ -1103,12 +1104,17 @@ async function insertNotificacao(
   );
 
   // Empurra Web Push (app fechado/em background) pros dispositivos inscritos desse
-  // colaborador -- nao bloqueia o fluxo principal se falhar (fica so no log).
-  await sendPushToColaborador(sql, SERVICOS_SYSTEM_SLUG, colaboradorId, {
-    title: titulo,
-    body: mensagem,
-    url: link,
-  }).catch((error) => console.error('sendPushToColaborador failed:', error));
+  // colaborador -- nao bloqueia o fluxo principal se falhar (fica so no log). Respeita a
+  // preferencia de push do modulo financeiro (gestao_servicos.preferencias_notificacao); o sino
+  // acima ja foi gravado pra todo mundo, independente dessa preferencia.
+  const podeReceberPush = await filtrarPushAtivo(sql, [colaboradorId], 'financeiro');
+  if (podeReceberPush.length) {
+    await sendPushToColaborador(sql, SERVICOS_SYSTEM_SLUG, colaboradorId, {
+      title: titulo,
+      body: mensagem,
+      url: link,
+    }).catch((error) => console.error('sendPushToColaborador failed:', error));
+  }
 
   // Deixa visivel, na propria timeline da solicitacao, quem foi avisado e quando -- sem isso o
   // unico registro fica em gestao_servicos.notificacoes, sem vinculo visual com a solicitacao.
@@ -4280,6 +4286,32 @@ Deno.serve(async (request) => {
           where colaborador_id = $1 and lida_em is null;
         `,
         [collaborator!.id],
+      );
+      return json({ ok: true });
+    }
+
+    if (action === 'list_preferencias_notificacao') {
+      const rows = await sql.unsafe(
+        `select modulo, push_ativo from ${SERVICOS_SCHEMA}.preferencias_notificacao where colaborador_id = $1;`,
+        [collaborator!.id],
+      );
+      const salvos = new Map(rows.map((r: { modulo: string; push_ativo: boolean }) => [r.modulo, r.push_ativo]));
+      return json({ rows: SERVICOS_MODULOS.map((modulo) => ({ modulo, push_ativo: salvos.get(modulo) ?? true })) });
+    }
+
+    if (action === 'set_preferencia_notificacao') {
+      const modulo = String(body.modulo || '');
+      if (!SERVICOS_MODULOS.includes(modulo as (typeof SERVICOS_MODULOS)[number])) {
+        return json({ error: 'Modulo invalido.' }, 400);
+      }
+      const pushAtivo = Boolean(body.push_ativo);
+      await sql.unsafe(
+        `
+          insert into ${SERVICOS_SCHEMA}.preferencias_notificacao (colaborador_id, modulo, push_ativo)
+          values ($1, $2, $3)
+          on conflict (colaborador_id, modulo) do update set push_ativo = $3, atualizado_em = now();
+        `,
+        [collaborator!.id, modulo, pushAtivo],
       );
       return json({ ok: true });
     }

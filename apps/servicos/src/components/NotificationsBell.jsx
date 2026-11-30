@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
-import { Bell, BellOff, BellRing, CheckCheck } from 'lucide-react';
+import { Bell, BellOff, BellRing, CheckCheck, Settings } from 'lucide-react';
 
 import { financeiroApi } from '@macom/api-client/financeiroApi';
 import { supabase } from '@macom/api-client/supabaseClient';
@@ -9,6 +9,7 @@ import { Button, useToast } from '@macom/ui';
 import { useNotificacoes } from '@macom/notifications';
 import { useAuth } from '@/lib/AuthContext';
 import { usePush } from '@/lib/PushContext';
+import NotificationPreferencesDialog from '@/components/NotificationPreferencesDialog';
 
 // Normaliza uma notificacao do canal generico (campos em ingles, ver mapNotificacao em
 // supabase/functions/_shared/notificacoes.ts) pro mesmo formato das notificacoes locais
@@ -40,6 +41,7 @@ export default function NotificationsBell({ buttonClassName = '' }) {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [open, setOpen] = useState(false);
+  const [preferenciasOpen, setPreferenciasOpen] = useState(false);
   const containerRef = useRef(null);
   const colaboradorId = user?.collaborator?.id;
   // O sino e montado em mais de um lugar ao mesmo tempo (Sidebar desktop + header mobile, so
@@ -176,6 +178,14 @@ export default function NotificationsBell({ buttonClassName = '' }) {
           <div className="flex items-center justify-between border-b border-border px-4 py-2.5">
             <h2 className="text-sm font-bold">Notificações</h2>
             <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={() => setPreferenciasOpen(true)}
+                title="Preferências de notificação por módulo"
+                className="inline-flex items-center text-muted-foreground hover:text-foreground"
+              >
+                <Settings className="h-3.5 w-3.5" />
+              </button>
               {push.supported && push.permission !== 'denied' && (
                 <button
                   type="button"
@@ -243,6 +253,8 @@ export default function NotificationsBell({ buttonClassName = '' }) {
           </div>
         </div>
       )}
+
+      <NotificationPreferencesDialog open={preferenciasOpen} onOpenChange={setPreferenciasOpen} />
     </div>
   );
 }

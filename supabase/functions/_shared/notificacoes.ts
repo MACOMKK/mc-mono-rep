@@ -24,6 +24,10 @@ export interface NotificarInput {
   // Tambem empurra Web Push (app fechado/em background) pros dispositivos inscritos naquele
   // sistema. Reservar pra eventos que merecem interromper o usuario, nao pra toda edicao.
   push?: boolean;
+  // Subconjunto de destinatarios que deve receber o push (ex.: quem nao desativou push daquele
+  // modulo em gestao_servicos.preferencias_notificacao). O sino sempre vai pra todos os
+  // `destinatarios` -- isso filtra so o push. Omitido = push pra todos os destinatarios (default).
+  pushDestinatarios?: unknown[];
 }
 
 function uniqIds(values: unknown[]) {
@@ -62,8 +66,11 @@ export async function notificar(sql: Sql, input: NotificarInput) {
   );
 
   if (input.push) {
+    const pushDestinatarios = input.pushDestinatarios
+      ? uniqIds(input.pushDestinatarios).filter((id) => destinatarios.includes(id))
+      : destinatarios;
     // Nao derruba o fluxo principal se o push falhar -- o sino ja foi gravado.
-    await sendPushToColaboradores(sql, input.sistema, destinatarios, {
+    await sendPushToColaboradores(sql, input.sistema, pushDestinatarios, {
       title: input.titulo,
       body: input.mensagem || null,
       url: input.link || null,

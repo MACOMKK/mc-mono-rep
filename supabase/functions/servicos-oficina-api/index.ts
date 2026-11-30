@@ -8,6 +8,7 @@ import { createSql, withTransaction } from '../_shared/db.ts';
 import { buildCorsHeaders } from '../_shared/cors.ts';
 import { getServicosAuthContext } from '../_shared/servicos-auth.ts';
 import { notificar } from '../_shared/notificacoes.ts';
+import { filtrarPushAtivo } from '../_shared/servicos-notificacoes.ts';
 import {
   isValidCpfCnpj,
   isValidEmail,
@@ -308,9 +309,13 @@ async function notificarChecklistAvaliado(row: Record<string, unknown>, autorId:
     .join(' · ');
 
   try {
+    const destinatarioIds = destinatarios.map((item: { id: string }) => item.id);
+    // Sino vai pra todos os destinatarios sempre; push respeita a preferencia do modulo oficina
+    // em gestao_servicos.preferencias_notificacao.
+    const pushDestinatarios = await filtrarPushAtivo(sql!, destinatarioIds, 'oficina');
     await notificar(sql, {
       sistema: 'servicos',
-      destinatarios: destinatarios.map((item: { id: string }) => item.id),
+      destinatarios: destinatarioIds,
       titulo: '🚗 Em avaliação',
       mensagem,
       link: `/oficina/checklists/${row.id}`,
@@ -320,6 +325,7 @@ async function notificarChecklistAvaliado(row: Record<string, unknown>, autorId:
       criadoPor: autorId,
       excluir: autorId ? [autorId] : [],
       push: true,
+      pushDestinatarios,
     });
   } catch (error) {
     console.error('notificarChecklistAvaliado failed:', error);
