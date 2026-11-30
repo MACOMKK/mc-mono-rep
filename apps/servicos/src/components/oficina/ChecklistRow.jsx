@@ -4,12 +4,16 @@ import { Badge } from '@macom/ui';
 
 const STATUS_LABEL = {
   em_andamento: 'Em andamento',
+  avaliado: 'Avaliado',
   finalizado: 'Finalizado',
+  cancelado: 'Cancelado',
 };
 
 const STATUS_VARIANT = {
   em_andamento: 'warning',
+  avaliado: 'info',
   finalizado: 'success',
+  cancelado: 'destructive',
 };
 
 function ChecklistThumbnail({ item }) {

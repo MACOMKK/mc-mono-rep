@@ -295,9 +295,12 @@ mesmas tabelas usadas pelo CRM, extraídas propositalmente pra esse reuso — ve
 `20260910130000_extract_public_veiculos.sql` e `20260915120000_extract_public_clientes.sql`).
 
 - Tabelas (schema `gestao_servicos`): `checklist_avaliacoes` (registro principal — cliente_id,
-  veiculo_id, colaborador_id, status `em_andamento|finalizado`), `checklist_avarias` (marcas de
-  dano posicionadas em % sobre o diagrama do veículo) e `checklist_itens` (itens verificados por
-  categoria). Migration `20260917020000_add_gestao_servicos_oficina_checklist.sql`.
+  veiculo_id, colaborador_id, status `em_andamento|avaliado|finalizado|cancelado`),
+  `checklist_avarias` (marcas de dano posicionadas em % sobre o diagrama do veículo) e
+  `checklist_itens` (itens verificados por categoria). Migration
+  `20260917020000_add_gestao_servicos_oficina_checklist.sql`. `avaliado` (separa "inspeção de
+  entrada concluída" de "veículo entregue") entrou em `20260921100000_add_checklist_status_avaliado.sql`;
+  `cancelado` em `20261130100000_allow_cancelar_checklist.sql`.
 - Papéis (Camada 2, módulo `oficina`): `usuario` (só lê), `inspetor` (realiza o checklist),
   `gestor` (gerencia o módulo), `nenhum` — sem hierarquia de aprovação como o Financeiro.
   Migration `20260917030000_add_servicos_oficina_papel.sql` (alarga o `CHECK` de
@@ -320,7 +323,15 @@ mesmas tabelas usadas pelo CRM, extraídas propositalmente pra esse reuso — ve
   (jsonb) via `checklist_foto_registrar`.
 - Checklist de teste (`eh_teste`): só admin marca, na criação (`checklist_iniciar`) ou depois, na
   edição (`checklist_atualizar` aceita `eh_teste` só de admin e só se o status não for
-  `finalizado`, 2026-11-11). Só checklist de teste pode ser excluído (`checklist_excluir`).
+  `finalizado`, 2026-11-11). Só checklist de teste pode ser excluído (`checklist_excluir`,
+  hard delete real).
+- **Cancelar checklist** (`checklist_cancelar`, 2026-11-30): para o caso de checklist criado por
+  erro que ficaria preso em `em_andamento` pra sempre — diferente de `checklist_excluir`, aqui o
+  registro **não é apagado**, só muda `status` para `cancelado` (mesmo padrão "nunca DELETE" do
+  Financeiro, `cancelar_solicitacao`/`cancelar_parcela`). Restrito a admin
+  (`ensurePodeExcluirChecklist`, reaproveitada), exige `motivo` (obrigatório, gravado em
+  `historico_checklist.observacao`), e só permitido enquanto `status in ('em_andamento',
+  'avaliado')` — um checklist `finalizado` (veículo já entregue) não pode mais ser cancelado.
 
 ### Padronização de dados no checklist (2026-10-05)
 

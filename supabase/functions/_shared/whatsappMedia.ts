@@ -11,6 +11,11 @@ import { decodeBase64 } from 'https://deno.land/std@0.224.0/encoding/base64.ts';
 
 export type MediaTipo = 'imagem' | 'audio' | 'documento';
 
+// Sem isso, midia grande ou o provedor lento travaria a invocacao (e a conexao do pool de
+// Postgres que ela segura) indefinidamente -- mesmo espirito do WHATSAPP_SEND_TIMEOUT_MS em
+// _shared/whatsapp.ts, so que aqui nao existia nenhum timeout antes.
+const MEDIA_DOWNLOAD_TIMEOUT_MS = 20_000;
+
 export type MediaInfo = {
   tipo: MediaTipo;
   mimeType: string;
@@ -67,13 +72,17 @@ export async function downloadMediaMeta(
 ): Promise<MediaInfo> {
   const metaResponse = await fetch(`https://graph.facebook.com/v20.0/${mediaId}`, {
     headers: { Authorization: `Bearer ${token}` },
+    signal: AbortSignal.timeout(MEDIA_DOWNLOAD_TIMEOUT_MS),
   });
   const metaData = await metaResponse.json();
   if (!metaResponse.ok || !metaData?.url) {
     throw new Error(metaData?.error?.message || 'Falha ao resolver url da midia (Meta).');
   }
 
-  const fileResponse = await fetch(metaData.url, { headers: { Authorization: `Bearer ${token}` } });
+  const fileResponse = await fetch(metaData.url, {
+    headers: { Authorization: `Bearer ${token}` },
+    signal: AbortSignal.timeout(MEDIA_DOWNLOAD_TIMEOUT_MS),
+  });
   if (!fileResponse.ok) {
     throw new Error('Falha ao baixar midia (Meta).');
   }
@@ -97,6 +106,7 @@ export async function downloadMediaEvolution(
     method: 'POST',
     headers: { apikey: apiKey, 'Content-Type': 'application/json' },
     body: JSON.stringify({ message: { key: messageKey } }),
+    signal: AbortSignal.timeout(MEDIA_DOWNLOAD_TIMEOUT_MS),
   });
   const data = await response.json();
   if (!response.ok || typeof data?.base64 !== 'string') {

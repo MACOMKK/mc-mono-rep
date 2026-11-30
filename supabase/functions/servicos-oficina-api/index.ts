@@ -793,6 +793,42 @@ Deno.serve(async (request) => {
       return json({ row: rows[0] });
     }
 
+    // Cancelamento "soft" de um checklist criado por erro -- diferente de checklist_excluir (hard
+    // delete, so pra eh_teste), aqui o registro continua existindo pra auditoria, so marcado como
+    // 'cancelado'. Mesma restricao de checklist_excluir (so admin) e mesmo padrao do Financeiro
+    // (cancelar_solicitacao/cancelar_parcela): nunca DELETE, so muda status + grava motivo no
+    // historico. So permitido antes de 'finalizado' (veiculo ja entregue nao deveria voltar atras).
+    if (action === 'checklist_cancelar') {
+      ensurePodeExcluirChecklist(moduleRole);
+      const id = String(body.id || '');
+      if (!id) return json({ error: 'id e obrigatorio.' }, 400);
+      const motivo = upperOrNull(body.motivo);
+      if (!motivo) return json({ error: 'Motivo do cancelamento e obrigatorio.' }, 400);
+
+      const rows = await sql.unsafe(
+        `
+          update ${SERVICOS_SCHEMA}.checklist_avaliacoes
+          set status = 'cancelado'
+          where id = $1 and status in ('em_andamento', 'avaliado')
+          returning *;
+        `,
+        [id],
+      );
+
+      if (!rows[0]) {
+        const existingRows = await sql.unsafe(
+          `select status from ${SERVICOS_SCHEMA}.checklist_avaliacoes where id = $1 limit 1;`,
+          [id],
+        );
+        if (!existingRows[0]) return json({ error: 'Checklist nao encontrado.' }, 404);
+        throw Object.assign(new Error('Somente checklists em andamento ou avaliados podem ser cancelados.'), { status: 400 });
+      }
+
+      await insertHistoricoChecklist(id, 'cancelado', collaborator?.id ? String(collaborator.id) : null, motivo);
+
+      return json({ row: rows[0] });
+    }
+
     if (action === 'checklist_itens_upsert') {
       ensurePodeEditar(moduleRole);
       const avaliacaoId = String(body.avaliacao_id || '');

@@ -172,6 +172,10 @@ export const oficinaApi = {
     async excluir(id) {
       return invokeOficina({ action: 'checklist_excluir', id });
     },
+    async cancelar(id, motivo) {
+      const result = await invokeOficina({ action: 'checklist_cancelar', id, motivo });
+      return result.row || null;
+    },
     async atualizar(id, dados) {
       const result = await invokeOficina({ action: 'checklist_atualizar', id, ...dados });
       return result.row || null;

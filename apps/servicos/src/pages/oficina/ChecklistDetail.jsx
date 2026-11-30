@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import {
   ArrowLeft,
+  Ban,
   Camera,
   Check,
   Clock,
@@ -29,8 +30,8 @@ import ConfirmDeleteDialog from '@/components/ConfirmDeleteDialog';
 import ChecklistDocumento from '@/pages/oficina/ChecklistDocumento';
 import ClienteDetalheSheet from '@/components/oficina/ClienteDetalheSheet';
 
-const STATUS_LABEL = { em_andamento: 'Em andamento', avaliado: 'Avaliado', finalizado: 'Finalizado' };
-const STATUS_VARIANT = { em_andamento: 'warning', avaliado: 'default', finalizado: 'success' };
+const STATUS_LABEL = { em_andamento: 'Em andamento', avaliado: 'Avaliado', finalizado: 'Finalizado', cancelado: 'Cancelado' };
+const STATUS_VARIANT = { em_andamento: 'warning', avaliado: 'info', finalizado: 'success', cancelado: 'destructive' };
 
 function formatarVinculoAssinante(vinculo, detalheVinculo) {
   if (!vinculo) return null;
@@ -58,6 +59,7 @@ const HISTORICO_EVENTO_META = {
   finalizado: { label: 'Entrega finalizada', icon: Check, className: 'text-emerald-600 bg-emerald-500/20' },
   link_compartilhado: { label: 'Link compartilhado', icon: Share2, className: 'text-muted-foreground bg-muted' },
   link_acessado: { label: 'Link acessado pelo cliente', icon: Link2, className: 'text-muted-foreground bg-muted' },
+  cancelado: { label: 'Checklist cancelado', icon: Ban, className: 'text-destructive bg-destructive/20' },
 };
 const HISTORICO_EVENTO_META_DEFAULT = { label: null, icon: Clock, className: 'text-muted-foreground bg-muted' };
 
@@ -112,6 +114,10 @@ export default function ChecklistDetail() {
   const [excluindo, setExcluindo] = useState(false);
   const [excluirAberto, setExcluirAberto] = useState(false);
   const [erroExcluir, setErroExcluir] = useState(null);
+  const [cancelando, setCancelando] = useState(false);
+  const [cancelarAberto, setCancelarAberto] = useState(false);
+  const [erroCancelar, setErroCancelar] = useState(null);
+  const [motivoCancelar, setMotivoCancelar] = useState('');
   const [clienteDetalheId, setClienteDetalheId] = useState(null);
 
   useEffect(() => {
@@ -229,6 +235,28 @@ export default function ChecklistDetail() {
     }
   };
 
+  const handleCancelar = async (event) => {
+    // mantém o diálogo aberto durante o cancelamento; em erro, a mensagem aparece nele
+    event?.preventDefault();
+    if (!motivoCancelar.trim()) {
+      setErroCancelar('Informe o motivo do cancelamento.');
+      return;
+    }
+    setCancelando(true);
+    setErroCancelar(null);
+    try {
+      const rowAtualizado = await oficinaApi.checklists.cancelar(id, motivoCancelar.trim());
+      setRow(rowAtualizado);
+      setCancelarAberto(false);
+      setMotivoCancelar('');
+      refreshHistorico();
+    } catch (error) {
+      setErroCancelar(error.message || 'Não foi possível cancelar o checklist.');
+    } finally {
+      setCancelando(false);
+    }
+  };
+
   if (carregando) {
     return <CarLoader inline />;
   }
@@ -279,6 +307,23 @@ export default function ChecklistDetail() {
           {(row.status === 'avaliado' || (row.status === 'em_andamento' && row.assinatura_entrada)) && user?.isOficinaInspetor && (
             <Button type="button" size="sm" onClick={() => setModalEntregaAberto(true)}>
               Registrar Saída
+            </Button>
+          )}
+          {(row.status === 'em_andamento' || row.status === 'avaliado') && user?.isOficinaAdmin && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="text-destructive hover:bg-destructive/10"
+              onClick={() => {
+                setErroCancelar(null);
+                setMotivoCancelar('');
+                setCancelarAberto(true);
+              }}
+              disabled={cancelando}
+            >
+              <Ban className="mr-2 h-4 w-4" />
+              {cancelando ? 'Cancelando...' : 'Cancelar checklist'}
             </Button>
           )}
           {row.eh_teste && user?.isOficinaAdmin && (
@@ -647,6 +692,37 @@ export default function ChecklistDetail() {
         description={`Excluir definitivamente o checklist Nº ${row.numero}? Não pode ser desfeito.`}
       >
         {erroExcluir && <p className="text-sm text-destructive">{erroExcluir}</p>}
+      </ConfirmDeleteDialog>
+
+      <ConfirmDeleteDialog
+        open={cancelarAberto}
+        onOpenChange={(open) => {
+          setCancelarAberto(open);
+          if (!open) setMotivoCancelar('');
+        }}
+        onConfirm={handleCancelar}
+        isLoading={cancelando}
+        title="Cancelar checklist"
+        description={`Cancelar o checklist Nº ${row.numero}? O registro continua existindo, mas o status passa a "Cancelado" e ele sai do fluxo normal.`}
+        confirmLabel="Cancelar checklist"
+        loadingLabel="Cancelando..."
+        confirmDisabled={!motivoCancelar.trim()}
+      >
+        <div className="flex flex-col gap-2">
+          <label className="text-sm font-medium" htmlFor="motivoCancelar">
+            Motivo do cancelamento
+          </label>
+          <Textarea
+            id="motivoCancelar"
+            rows={3}
+            className="uppercase"
+            value={motivoCancelar}
+            onChange={(e) => setMotivoCancelar(toUpperText(e.target.value))}
+            disabled={cancelando}
+            autoFocus
+          />
+          {erroCancelar && <p className="text-sm text-destructive">{erroCancelar}</p>}
+        </div>
       </ConfirmDeleteDialog>
 
       <ClienteDetalheSheet

@@ -48,6 +48,26 @@ function truncatePreview(text: string, maxLength = 140) {
   return trimmed.length > maxLength ? `${trimmed.slice(0, maxLength - 1)}…` : trimmed;
 }
 
+// Agenda uma promise pra rodar depois da resposta do webhook (EdgeRuntime.waitUntil), sem
+// atrasar nem a resposta nem segurar a conexao do pool de Postgres (createSql, max: 3,
+// compartilhado entre invocacoes) presa em fetches externos (IA, envio de WhatsApp) -- usado
+// tanto pelo log de diagnostico quanto pela resposta automatica (triagem + IA), que nao precisam
+// terminar antes de confirmar o recebimento ao provedor.
+function scheduleBackground(promise: Promise<unknown>) {
+  const waitUntil = (globalThis as { EdgeRuntime?: { waitUntil: (p: Promise<unknown>) => void } })
+    .EdgeRuntime?.waitUntil;
+  if (waitUntil) {
+    waitUntil(promise);
+    return Promise.resolve();
+  }
+  return promise;
+}
+
+// A OpenAI pode responder lenta em picos de carga; sem timeout, isso travaria a invocacao (e a
+// conexao do pool) indefinidamente -- mesmo espirito do WHATSAPP_SEND_TIMEOUT_MS em
+// _shared/whatsapp.ts.
+const OPENAI_TIMEOUT_MS = 20_000;
+
 // Pergunta de triagem de unidade (primeiro contato sem lead ativo) -- ver comentario no bloco
 // "if (!conversa)" mais abaixo e a migration 20261119120000_add_crm_triagem_unidade_whatsapp.sql.
 type TriagemOpcao = { numero: number; unidade_id: string; nome: string };
@@ -485,6 +505,7 @@ async function callAi(openaiApiKey: string, history: { autor: string; conteudo: 
       messages,
       temperature: 0.4,
     }),
+    signal: AbortSignal.timeout(OPENAI_TIMEOUT_MS),
   });
 
   const data = await response.json();
@@ -818,101 +839,141 @@ serve(async (req) => {
         where id = ${conversa.id}
       `;
 
-      const metaToken = typeof metaCredenciais?.access_token === 'string' ? metaCredenciais.access_token.trim() : null;
-      const canSendViaMeta = provider === 'meta' && Boolean(metaToken) && Boolean(metaPhoneNumberId);
-      const canSendViaEvolution =
-        provider === 'evolution' &&
-        typeof evolutionCredenciais?.instance_url === 'string' &&
-        typeof evolutionCredenciais?.instance_name === 'string' &&
-        typeof evolutionCredenciais?.api_key === 'string';
-      const podeEnviarTexto = canSendViaMeta || canSendViaEvolution;
+      results.push({ messageId: incoming.messageId, status: 'recebido' });
 
-      async function enviarTextoSaida(texto: string) {
-        if (provider === 'meta') {
-          return sendWhatsappMessageMeta(metaPhoneNumberId!, metaToken!, incoming.fromPhone, texto);
-        }
-        return sendWhatsappMessageEvolution(
-          evolutionCredenciais!.instance_url as string,
-          evolutionCredenciais!.instance_name as string,
-          evolutionCredenciais!.api_key as string,
-          incoming.fromPhone,
-          texto,
-        );
-      }
+      // Triagem de unidade + resposta automatica da IA -- nada disso precisa terminar antes de
+      // confirmar o recebimento ao provedor (a mensagem do cliente ja foi gravada acima, e e'
+      // isso que o Realtime do frontend esta esperando). Roda em background (scheduleBackground)
+      // pra nao segurar a conexao do pool (createSql, max: 3, compartilhado entre invocacoes)
+      // presa em fetches externos (IA, envio de WhatsApp) por varios segundos -- era isso que
+      // atrasava a proxima mensagem (de qualquer conversa) a conseguir conexao pra gravar,
+      // sobretudo em producao com varias conversas simultaneas. Funcao local fecha sobre
+      // `conversa`/`incoming`/`telefoneNormalizado` desta iteracao do loop (cada iteracao do
+      // for...of tem seu proprio binding de `let conversa`, sem closure compartilhada entre
+      // mensagens).
+      async function processarRespostaAutomatica() {
+        const metaToken = typeof metaCredenciais?.access_token === 'string' ? metaCredenciais.access_token.trim() : null;
+        const canSendViaMeta = provider === 'meta' && Boolean(metaToken) && Boolean(metaPhoneNumberId);
+        const canSendViaEvolution =
+          provider === 'evolution' &&
+          typeof evolutionCredenciais?.instance_url === 'string' &&
+          typeof evolutionCredenciais?.instance_name === 'string' &&
+          typeof evolutionCredenciais?.api_key === 'string';
+        const podeEnviarTexto = canSendViaMeta || canSendViaEvolution;
 
-      async function registrarMensagemSaidaTriagem(texto: string) {
-        await sql`
-          insert into gestao_crm.mensagens_atendimento (conversa_id, direcao, autor, conteudo, metadados)
-          values (${conversa.id}, 'saida', 'ia', ${texto}, ${sql.json({ tipo: 'triagem_unidade' })})
-        `;
-        await sql`
-          update gestao_crm.conversas_atendimento
-          set ultima_mensagem_em = now(), ultima_mensagem_preview = ${truncatePreview(texto)}
-          where id = ${conversa.id}
-        `;
-      }
-
-      // Pergunta de triagem de unidade -- so' avalia enquanto triagem_unidade_estado for null
-      // (nunca avaliado nesta conversa), 'resolvido' (reavalia se o lead ainda esta' ativo --
-      // 'resolvido' NAO e permanente, so' significa "tinha lead ativo na ultima vez que
-      // verificamos": o lead pode ter fechado, ou sido excluido como teste, desde entao) ou
-      // 'perguntado' (aguardando resposta). So' 'desistido' e permanente de verdade (ja escalado
-      // pra atendente humano decidir) -- nunca mais entra aqui.
-      // (ver migration 20261119120000_add_crm_triagem_unidade_whatsapp.sql).
-      let triagemHandled = false;
-      try {
-        if (conversa.triagem_unidade_estado == null || conversa.triagem_unidade_estado === 'resolvido') {
-          let leadAtivoAtual: { etapa_tipo: string } | null = null;
-          if (conversa.lead_id) {
-            const [leadRow] = await sql`select etapa_tipo from gestao_crm.leads where id = ${conversa.lead_id}`;
-            leadAtivoAtual = leadRow?.etapa_tipo === 'em_andamento' ? leadRow : null;
+        async function enviarTextoSaida(texto: string) {
+          if (provider === 'meta') {
+            return sendWhatsappMessageMeta(metaPhoneNumberId!, metaToken!, incoming.fromPhone, texto);
           }
+          return sendWhatsappMessageEvolution(
+            evolutionCredenciais!.instance_url as string,
+            evolutionCredenciais!.instance_name as string,
+            evolutionCredenciais!.api_key as string,
+            incoming.fromPhone,
+            texto,
+          );
+        }
 
-          if (leadAtivoAtual) {
-            await sql`update gestao_crm.conversas_atendimento set triagem_unidade_estado = 'resolvido' where id = ${conversa.id}`;
-            conversa = { ...conversa, triagem_unidade_estado: 'resolvido' };
-          } else {
-            const triagemConfigAtiva =
-              (evolutionCredenciais?.triagem_unidade_ativa ?? metaCredenciais?.triagem_unidade_ativa) !== 'off';
-            const empresaSlugTriagem = evolutionCredenciais?.empresa_slug ?? metaCredenciais?.empresa_slug ?? null;
-            const empresaIdTriagem =
-              triagemConfigAtiva && podeEnviarTexto ? await resolveEmpresaIdTriagem(sql, empresaSlugTriagem) : null;
+        async function registrarMensagemSaidaTriagem(texto: string) {
+          await sql`
+            insert into gestao_crm.mensagens_atendimento (conversa_id, direcao, autor, conteudo, metadados)
+            values (${conversa.id}, 'saida', 'ia', ${texto}, ${sql.json({ tipo: 'triagem_unidade' })})
+          `;
+          await sql`
+            update gestao_crm.conversas_atendimento
+            set ultima_mensagem_em = now(), ultima_mensagem_preview = ${truncatePreview(texto)}
+            where id = ${conversa.id}
+          `;
+        }
 
-            if (triagemConfigAtiva && podeEnviarTexto && !empresaIdTriagem) {
-              // Sem empresa_slug configurado (ou slug que nao resolve pra nenhuma public.empresas
-              // cadastrada) -- nunca lista todas as unidades sem filtro (foi isso que causou leads de
-              // uma empresa sendo oferecidos para outra). Fica igual ao caso "sem como perguntar
-              // agora": cai no fallback abaixo (0 unidades -> 'desistido').
-              await sql`
-                insert into gestao_crm.logs_auditoria (entidade, acao, metadados)
-                values ('whatsapp_triagem_unidade', 'empresa_slug_nao_configurado', ${sql.json({
-                  conversaId: conversa.id,
-                  empresaSlugTriagem,
-                })})
-              `.catch(() => {});
+        // Pergunta de triagem de unidade -- so' avalia enquanto triagem_unidade_estado for null
+        // (nunca avaliado nesta conversa), 'resolvido' (reavalia se o lead ainda esta' ativo --
+        // 'resolvido' NAO e permanente, so' significa "tinha lead ativo na ultima vez que
+        // verificamos": o lead pode ter fechado, ou sido excluido como teste, desde entao) ou
+        // 'perguntado' (aguardando resposta). So' 'desistido' e permanente de verdade (ja escalado
+        // pra atendente humano decidir) -- nunca mais entra aqui.
+        // (ver migration 20261119120000_add_crm_triagem_unidade_whatsapp.sql).
+        let triagemHandled = false;
+        try {
+          if (conversa.triagem_unidade_estado == null || conversa.triagem_unidade_estado === 'resolvido') {
+            let leadAtivoAtual: { etapa_tipo: string } | null = null;
+            if (conversa.lead_id) {
+              const [leadRow] = await sql`select etapa_tipo from gestao_crm.leads where id = ${conversa.lead_id}`;
+              leadAtivoAtual = leadRow?.etapa_tipo === 'em_andamento' ? leadRow : null;
             }
 
-            const unidades = empresaIdTriagem ? await listUnidadesParaTriagem(sql, empresaIdTriagem) : [];
+            if (leadAtivoAtual) {
+              await sql`update gestao_crm.conversas_atendimento set triagem_unidade_estado = 'resolvido' where id = ${conversa.id}`;
+              conversa = { ...conversa, triagem_unidade_estado: 'resolvido' };
+            } else {
+              const triagemConfigAtiva =
+                (evolutionCredenciais?.triagem_unidade_ativa ?? metaCredenciais?.triagem_unidade_ativa) !== 'off';
+              const empresaSlugTriagem = evolutionCredenciais?.empresa_slug ?? metaCredenciais?.empresa_slug ?? null;
+              const empresaIdTriagem =
+                triagemConfigAtiva && podeEnviarTexto ? await resolveEmpresaIdTriagem(sql, empresaSlugTriagem) : null;
 
-            if (unidades.length >= 2) {
-              const textoPergunta = buildPerguntaTriagem(unidades);
-              await enviarTextoSaida(textoPergunta);
-              await sql`
-                update gestao_crm.conversas_atendimento
-                set triagem_unidade_estado = 'perguntado',
-                    triagem_unidade_opcoes = ${sql.json({ opcoes: unidades })},
-                    triagem_unidade_tentativas = 0
-                where id = ${conversa.id}
-              `;
-              await registrarMensagemSaidaTriagem(textoPergunta);
-              conversa = { ...conversa, triagem_unidade_estado: 'perguntado' };
-              triagemHandled = true;
-            } else if (unidades.length === 1) {
+              if (triagemConfigAtiva && podeEnviarTexto && !empresaIdTriagem) {
+                // Sem empresa_slug configurado (ou slug que nao resolve pra nenhuma public.empresas
+                // cadastrada) -- nunca lista todas as unidades sem filtro (foi isso que causou leads de
+                // uma empresa sendo oferecidos para outra). Fica igual ao caso "sem como perguntar
+                // agora": cai no fallback abaixo (0 unidades -> 'desistido').
+                await sql`
+                  insert into gestao_crm.logs_auditoria (entidade, acao, metadados)
+                  values ('whatsapp_triagem_unidade', 'empresa_slug_nao_configurado', ${sql.json({
+                    conversaId: conversa.id,
+                    empresaSlugTriagem,
+                  })})
+                `.catch(() => {});
+              }
+
+              const unidades = empresaIdTriagem ? await listUnidadesParaTriagem(sql, empresaIdTriagem) : [];
+
+              if (unidades.length >= 2) {
+                const textoPergunta = buildPerguntaTriagem(unidades);
+                await enviarTextoSaida(textoPergunta);
+                await sql`
+                  update gestao_crm.conversas_atendimento
+                  set triagem_unidade_estado = 'perguntado',
+                      triagem_unidade_opcoes = ${sql.json({ opcoes: unidades })},
+                      triagem_unidade_tentativas = 0
+                  where id = ${conversa.id}
+                `;
+                await registrarMensagemSaidaTriagem(textoPergunta);
+                conversa = { ...conversa, triagem_unidade_estado: 'perguntado' };
+                triagemHandled = true;
+              } else if (unidades.length === 1) {
+                const novoLead = await withTransaction(sql, (tx) =>
+                  criarLeadWhatsapp(tx, {
+                    telefoneNormalizadoConversa: telefoneNormalizado,
+                    nome: conversa.contato_nome ?? incoming.contactName ?? null,
+                    unidadeId: unidades[0].unidade_id,
+                    clienteIdExistente: conversa.cliente_id ?? null,
+                  }),
+                );
+                await sql`
+                  update gestao_crm.conversas_atendimento
+                  set lead_id = ${novoLead.id}, cliente_id = ${novoLead.clienteId}, triagem_unidade_estado = 'resolvido'
+                  where id = ${conversa.id}
+                `;
+                conversa = { ...conversa, lead_id: novoLead.id, cliente_id: novoLead.clienteId, triagem_unidade_estado: 'resolvido' };
+              } else {
+                // 0 ou 1 unidade indisponivel pra perguntar, ou feature desligada, ou sem como
+                // enviar texto agora -- fallback = comportamento legado (conversa sem lead
+                // automatico); marca 'desistido' pra nao reavaliar isso a cada mensagem nova.
+                await sql`update gestao_crm.conversas_atendimento set triagem_unidade_estado = 'desistido' where id = ${conversa.id}`;
+                conversa = { ...conversa, triagem_unidade_estado: 'desistido' };
+              }
+            }
+          } else if (conversa.triagem_unidade_estado === 'perguntado') {
+            const opcoes: TriagemOpcao[] = conversa.triagem_unidade_opcoes?.opcoes ?? [];
+            const escolhida = parseRespostaTriagem(incoming.text, opcoes);
+
+            if (escolhida) {
               const novoLead = await withTransaction(sql, (tx) =>
                 criarLeadWhatsapp(tx, {
                   telefoneNormalizadoConversa: telefoneNormalizado,
                   nome: conversa.contato_nome ?? incoming.contactName ?? null,
-                  unidadeId: unidades[0].unidade_id,
+                  unidadeId: escolhida.unidade_id,
                   clienteIdExistente: conversa.cliente_id ?? null,
                 }),
               );
@@ -922,129 +983,95 @@ serve(async (req) => {
                 where id = ${conversa.id}
               `;
               conversa = { ...conversa, lead_id: novoLead.id, cliente_id: novoLead.clienteId, triagem_unidade_estado: 'resolvido' };
+
+              if (podeEnviarTexto) {
+                const confirmacao = `Perfeito! Encaminhei seu contato para a unidade ${escolhida.nome}. Em breve alguém da nossa equipe vai te atender.`;
+                await enviarTextoSaida(confirmacao);
+                await registrarMensagemSaidaTriagem(confirmacao);
+              }
+              triagemHandled = true;
+            } else if ((conversa.triagem_unidade_tentativas ?? 0) < 1 && podeEnviarTexto) {
+              const textoPergunta = buildPerguntaTriagem(opcoes, true);
+              await enviarTextoSaida(textoPergunta);
+              await sql`update gestao_crm.conversas_atendimento set triagem_unidade_tentativas = 1 where id = ${conversa.id}`;
+              await registrarMensagemSaidaTriagem(textoPergunta);
+              conversa = { ...conversa, triagem_unidade_tentativas: 1 };
+              triagemHandled = true;
             } else {
-              // 0 ou 1 unidade indisponivel pra perguntar, ou feature desligada, ou sem como
-              // enviar texto agora -- fallback = comportamento legado (conversa sem lead
-              // automatico); marca 'desistido' pra nao reavaliar isso a cada mensagem nova.
-              await sql`update gestao_crm.conversas_atendimento set triagem_unidade_estado = 'desistido' where id = ${conversa.id}`;
-              conversa = { ...conversa, triagem_unidade_estado: 'desistido' };
+              // Esgotou a tentativa (ou nao ha mais como enviar texto): desiste de perguntar e
+              // escalona pra atendente humano decidir a unidade manualmente. Nunca mais pergunta
+              // nesta conversa a partir daqui.
+              await sql`
+                update gestao_crm.conversas_atendimento
+                set triagem_unidade_estado = 'desistido', status = 'aguardando_humano'
+                where id = ${conversa.id}
+              `;
+              conversa = { ...conversa, triagem_unidade_estado: 'desistido', status: 'aguardando_humano' };
+              triagemHandled = true;
             }
           }
-        } else if (conversa.triagem_unidade_estado === 'perguntado') {
-          const opcoes: TriagemOpcao[] = conversa.triagem_unidade_opcoes?.opcoes ?? [];
-          const escolhida = parseRespostaTriagem(incoming.text, opcoes);
-
-          if (escolhida) {
-            const novoLead = await withTransaction(sql, (tx) =>
-              criarLeadWhatsapp(tx, {
-                telefoneNormalizadoConversa: telefoneNormalizado,
-                nome: conversa.contato_nome ?? incoming.contactName ?? null,
-                unidadeId: escolhida.unidade_id,
-                clienteIdExistente: conversa.cliente_id ?? null,
-              }),
-            );
-            await sql`
-              update gestao_crm.conversas_atendimento
-              set lead_id = ${novoLead.id}, cliente_id = ${novoLead.clienteId}, triagem_unidade_estado = 'resolvido'
-              where id = ${conversa.id}
-            `;
-            conversa = { ...conversa, lead_id: novoLead.id, cliente_id: novoLead.clienteId, triagem_unidade_estado: 'resolvido' };
-
-            if (podeEnviarTexto) {
-              const confirmacao = `Perfeito! Encaminhei seu contato para a unidade ${escolhida.nome}. Em breve alguém da nossa equipe vai te atender.`;
-              await enviarTextoSaida(confirmacao);
-              await registrarMensagemSaidaTriagem(confirmacao);
-            }
-            triagemHandled = true;
-          } else if ((conversa.triagem_unidade_tentativas ?? 0) < 1 && podeEnviarTexto) {
-            const textoPergunta = buildPerguntaTriagem(opcoes, true);
-            await enviarTextoSaida(textoPergunta);
-            await sql`update gestao_crm.conversas_atendimento set triagem_unidade_tentativas = 1 where id = ${conversa.id}`;
-            await registrarMensagemSaidaTriagem(textoPergunta);
-            conversa = { ...conversa, triagem_unidade_tentativas: 1 };
-            triagemHandled = true;
-          } else {
-            // Esgotou a tentativa (ou nao ha mais como enviar texto): desiste de perguntar e
-            // escalona pra atendente humano decidir a unidade manualmente. Nunca mais pergunta
-            // nesta conversa a partir daqui.
-            await sql`
-              update gestao_crm.conversas_atendimento
-              set triagem_unidade_estado = 'desistido', status = 'aguardando_humano'
-              where id = ${conversa.id}
-            `;
-            conversa = { ...conversa, triagem_unidade_estado: 'desistido', status: 'aguardando_humano' };
-            triagemHandled = true;
-          }
+        } catch (triagemError) {
+          console.error('Falha na triagem de unidade do WhatsApp:', getErrorMessage(triagemError));
+          await sql`
+            insert into gestao_crm.logs_auditoria (entidade, acao, metadados)
+            values ('whatsapp_triagem_unidade', 'erro', ${sql.json({ conversaId: conversa.id, erro: getErrorMessage(triagemError) })})
+          `.catch(() => {});
+          // Nao marca estado -- deixa como estava pra tentar de novo na proxima mensagem (erro
+          // provavelmente transitorio: rede, timeout de envio etc.), exceto quando o estado ja
+          // tinha avancado para 'perguntado'/'resolvido' antes do erro (ex.: falha so' no envio da
+          // confirmacao apos criar o lead) -- nesse caso o UPDATE que falhou nao chegou a commitar
+          // nada, e a mensagem do contato ja foi registrada normalmente acima.
         }
-      } catch (triagemError) {
-        console.error('Falha na triagem de unidade do WhatsApp:', getErrorMessage(triagemError));
+
+        if (triagemHandled) return;
+
+        // Conversa ja escalada para humano: nao responder automaticamente.
+        if (conversa.status === 'aguardando_humano') return;
+
+        // Midia sem legenda (ou localizacao, que nunca tem "legenda") nao tem o que a IA responda
+        // com contexto -- deixa so' registrado, igual a uma mensagem escalada (nao gera resposta
+        // automatica vazia/generica).
+        if ((incoming.media || incoming.location) && !incoming.text) return;
+
+        if (!OPENAI_API_KEY || (!canSendViaMeta && !canSendViaEvolution)) return;
+
+        const historicoRows = await sql`
+          select autor, conteudo from gestao_crm.mensagens_atendimento
+          where conversa_id = ${conversa.id}
+          order by criado_em asc
+          limit 20
+        `;
+
+        const respostaIa = await callAi(OPENAI_API_KEY, historicoRows || []);
+
+        const sendResult = await enviarTextoSaida(respostaIa);
+        const sentMessageId = extractWhatsappMessageId(provider, sendResult);
+
         await sql`
-          insert into gestao_crm.logs_auditoria (entidade, acao, metadados)
-          values ('whatsapp_triagem_unidade', 'erro', ${sql.json({ conversaId: conversa.id, erro: getErrorMessage(triagemError) })})
-        `.catch(() => {});
-        // Nao marca estado -- deixa como estava pra tentar de novo na proxima mensagem (erro
-        // provavelmente transitorio: rede, timeout de envio etc.), exceto quando o estado ja
-        // tinha avancado para 'perguntado'/'resolvido' antes do erro (ex.: falha so' no envio da
-        // confirmacao apos criar o lead) -- nesse caso o UPDATE que falhou nao chegou a commitar
-        // nada, e a mensagem do contato ja foi registrada normalmente acima.
+          insert into gestao_crm.mensagens_atendimento (conversa_id, direcao, autor, conteudo, metadados)
+          values (
+            ${conversa.id},
+            'saida',
+            'ia',
+            ${respostaIa},
+            ${sql.json(sentMessageId ? { whatsapp_message_id: sentMessageId } : {})}
+          )
+        `;
+
+        await sql`
+          update gestao_crm.conversas_atendimento
+          set ultima_mensagem_em = now(),
+              ultima_mensagem_preview = ${truncatePreview(respostaIa)},
+              nao_lida = true
+          where id = ${conversa.id}
+        `;
       }
 
-      if (triagemHandled) {
-        results.push({ messageId: incoming.messageId, status: 'triagem_unidade' });
-        continue;
-      }
-
-      // Conversa ja escalada para humano: nao responder automaticamente.
-      if (conversa.status === 'aguardando_humano') {
-        results.push({ messageId: incoming.messageId, status: 'aguardando_humano' });
-        continue;
-      }
-
-      // Midia sem legenda (ou localizacao, que nunca tem "legenda") nao tem o que a IA responda
-      // com contexto -- deixa so' registrado, igual a uma mensagem escalada (nao gera resposta
-      // automatica vazia/generica).
-      if ((incoming.media || incoming.location) && !incoming.text) {
-        results.push({ messageId: incoming.messageId, status: incoming.location ? 'localizacao_recebida' : 'midia_sem_legenda' });
-        continue;
-      }
-
-      if (!OPENAI_API_KEY || (!canSendViaMeta && !canSendViaEvolution)) {
-        results.push({ messageId: incoming.messageId, status: 'recebido_sem_ia' });
-        continue;
-      }
-
-      const historicoRows = await sql`
-        select autor, conteudo from gestao_crm.mensagens_atendimento
-        where conversa_id = ${conversa.id}
-        order by criado_em asc
-        limit 20
-      `;
-
-      const respostaIa = await callAi(OPENAI_API_KEY, historicoRows || []);
-
-      const sendResult = await enviarTextoSaida(respostaIa);
-      const sentMessageId = extractWhatsappMessageId(provider, sendResult);
-
-      await sql`
-        insert into gestao_crm.mensagens_atendimento (conversa_id, direcao, autor, conteudo, metadados)
-        values (
-          ${conversa.id},
-          'saida',
-          'ia',
-          ${respostaIa},
-          ${sql.json(sentMessageId ? { whatsapp_message_id: sentMessageId } : {})}
-        )
-      `;
-
-      await sql`
-        update gestao_crm.conversas_atendimento
-        set ultima_mensagem_em = now(),
-            ultima_mensagem_preview = ${truncatePreview(respostaIa)},
-            nao_lida = true
-        where id = ${conversa.id}
-      `;
-
-      results.push({ messageId: incoming.messageId, status: 'respondido' });
+      scheduleBackground(
+        processarRespostaAutomatica().catch((err) => {
+          console.error('Falha ao processar resposta automatica do WhatsApp:', getErrorMessage(err));
+        }),
+      );
     }
 
     return new Response(JSON.stringify({ success: true, processed: results.length, results }), {
