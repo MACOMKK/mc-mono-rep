@@ -123,6 +123,12 @@ const TABLE_CACHE_CONFIG = {
   },
 };
 
+function logAtendimentoRealtime(...args) {
+  if (window.localStorage.getItem('crm:debug-atendimento') === '1') {
+    console.info('[CRM atendimento diagnóstico]', ...args);
+  }
+}
+
 function normalizePhone(phone) {
   return String(phone || '').replace(/\D/g, '');
 }
@@ -358,6 +364,20 @@ function handleRealtimeChange(queryClient, payload) {
   // pendente, disparava isso). ['conversas-atendimento'] (lista de conversas, dataset pequeno,
   // sem bolha otimista pra perder) continua invalidando em geral.
   if (payload.table === 'mensagens_atendimento') {
+    if (window.localStorage.getItem('crm:debug-atendimento') === '1') {
+      const row = payload.new || payload.old || {};
+      const recebidoEm = Date.now();
+      const criadoEmMs = row.criado_em ? new Date(row.criado_em).getTime() : null;
+      console.info('[CRM atendimento diagnóstico] evento Realtime', {
+        event: payload.eventType,
+        messageId: row.id || null,
+        conversationId: row.conversa_id || null,
+        direction: row.direcao || null,
+        dbCreatedAt: row.criado_em || null,
+        realtimeReceivedAt: new Date(recebidoEm).toISOString(),
+        dbToRealtimeMs: criadoEmMs ? recebidoEm - criadoEmMs : null,
+      });
+    }
     const conversaId = payload.new?.conversa_id ?? payload.old?.conversa_id;
     if (conversaId) {
       queryClient.setQueryData(['mensagens-atendimento', conversaId], (old) => {
@@ -442,8 +462,40 @@ export function useCrmRealtime(enabled = true, accessContext = {}) {
     setStatus('connecting');
 
     const channel = supabase.channel('crm-realtime');
+    logAtendimentoRealtime('iniciando assinatura', {
+      topic: channel.topic,
+      timestamp: new Date().toISOString(),
+      messagesTableRegistered: REALTIME_TABLES.some(
+        ({ schema, table }) => schema === 'gestao_crm' && table === 'mensagens_atendimento',
+      ),
+    });
+    Promise.all([supabase.auth.getUser(), supabase.rpc('crm_access_level')])
+      .then(([userResult, accessResult]) => {
+        logAtendimentoRealtime('sessão e acesso RLS', {
+          userId: userResult.data?.user?.id || null,
+          authenticated: Boolean(userResult.data?.user),
+          accessLevel: accessResult.data || null,
+          userError: userResult.error?.message || null,
+          accessError: accessResult.error?.message || null,
+          timestamp: new Date().toISOString(),
+        });
+      })
+      .catch((error) => {
+        logAtendimentoRealtime('falha ao verificar sessão e acesso RLS', {
+          error: error?.message || String(error),
+          timestamp: new Date().toISOString(),
+        });
+      });
 
     const onChange = (payload) => {
+      logAtendimentoRealtime('evento Postgres recebido', {
+        schema: payload.schema || null,
+        table: payload.table || null,
+        event: payload.eventType || null,
+        rowId: payload.new?.id || payload.old?.id || null,
+        conversationId: payload.new?.conversa_id || payload.old?.conversa_id || null,
+        timestamp: new Date().toISOString(),
+      });
       setStatus('syncing');
       handleRealtimeChange(queryClient, payload);
       setLastSyncedAt(Date.now());
@@ -493,7 +545,13 @@ export function useCrmRealtime(enabled = true, accessContext = {}) {
       channel.on('postgres_changes', { event: '*', schema: 'gestao_crm', table: 'leads' }, onChange);
     }
 
-    channel.subscribe((nextStatus) => {
+    channel.subscribe((nextStatus, error) => {
+      logAtendimentoRealtime('estado do canal', {
+        topic: channel.topic,
+        status: nextStatus,
+        timestamp: new Date().toISOString(),
+        error: error?.message || error || null,
+      });
       if (nextStatus === 'SUBSCRIBED') {
         setStatus('active');
         return;

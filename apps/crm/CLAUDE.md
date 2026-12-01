@@ -118,8 +118,11 @@ diferentes**: a conversa guarda com DDI (13 dígitos, vem do WhatsApp) e `leads`
 guardam sem DDI (10/11 dígitos) — o vínculo compara via `telefoneNacionalCandidatos` de
 `supabase/functions/_shared/phone.ts` (até 2026-11-12 o webhook comparava direto e nunca vinculava).
 Conversa sem vínculo (número desconhecido) fica visível para admin e para quem é o
-`atendente_id` dela (`access-scope.ts`); o Realtime dela continua só para admin (RLS), o
-`refetchInterval` de 20s da lista cobre os demais.
+`atendente_id` dela (`access-scope.ts`). A RLS de leitura de `conversas_atendimento`/
+`mensagens_atendimento` usa `crm_has_access()` desde `20261130110000_crm_atendimento_rls_sem_restricao_posse.sql`
+— qualquer usuário com acesso ao CRM (admin/gestor/usuario) recebe o Realtime dela, não só admin
+(comportamento anterior, já corrigido). O `refetchInterval` de 20s da lista continua como rede de
+segurança para o caso de o Realtime não entregar por outro motivo (ver seção "Realtime" abaixo).
 
 **Iniciar conversa pelo CRM** (action `iniciar_conversa_atendimento`, `{ telefone | leadId |
 clienteId }`): botão "Nova conversa" no Atendimento (`NovaConversaDialog.jsx`) e botão "WhatsApp"
@@ -245,6 +248,23 @@ guarda `{schema, table}` por entrada (não só o nome) justamente por causa diss
 cache do React Query. Estados possíveis: `connecting`, `active`, `syncing`, `error`, `disabled`.
 Ao adicionar uma nova tabela (`gestao_crm` ou outro schema) que precise refletir em tempo real na
 UI, lembrar de registrá-la aqui também.
+
+**Cuidado crítico (incidente 2026-12-01):** toda tabela listada em `REALTIME_TABLES` precisa
+**também** estar na publicação `supabase_realtime` (migration `ALTER PUBLICATION supabase_realtime
+ADD TABLE ...`, padrão `enable_realtime_for_*`/`add_*_to_realtime_publication`). Se faltar — como
+aconteceu com `gestao_crm.notas_conversa` (criada em `20261105110000_add_crm_notas_conversa.sql`
+sem esse `ALTER PUBLICATION`) — o Supabase Realtime aceita o join do canal único `crm-realtime`
+normalmente (client reporta `SUBSCRIBED`, sem erro nenhum) mas **descarta silenciosamente TODOS os
+bindings `postgres_changes` daquele canal**, não só o da tabela faltante. Como o hook assina as
+~23 tabelas num canal só, isso zera o Realtime do CRM inteiro (Atendimento, Leads, Clientes,
+Estoque etc.), ficando 100% dependente dos `refetchInterval` de 20s — sintoma observado foi
+"mensagem do WhatsApp demora de 3,5s a 44,9s pra aparecer", quando na real o atraso real era
+ilimitado (zero entrega) e só parecia um valor assim por causa do timing do polling. Diagnosticado
+comparando `REALTIME_TABLES` contra `pg_publication_tables` e isolando bindings um a um/em pares
+direto no banco (sem nenhuma tabela/código novo — só leitura). Corrigido em
+`20261201130000_add_notas_conversa_to_realtime_publication.sql`. Ao adicionar uma tabela nova
+aqui, sempre confirmar com uma query tipo `select * from pg_publication_tables where
+pubname='supabase_realtime' and tablename='<tabela>'` que ela está publicada — nunca assumir.
 
 ## Stripe
 

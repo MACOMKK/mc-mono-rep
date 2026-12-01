@@ -213,6 +213,26 @@ export default function Atendimento() {
     refetchInterval: 20000,
   });
 
+  useEffect(() => {
+    if (window.localStorage.getItem('crm:debug-atendimento') !== '1') return;
+    mensagens
+      .filter((mensagem) => mensagem.direcao === 'entrada' && !mensagem.pending)
+      .forEach((mensagem) => {
+        const key = `crm:debug-atendimento:rendered:${mensagem.id}`;
+        if (window.sessionStorage.getItem(key)) return;
+        window.sessionStorage.setItem(key, '1');
+        const dbCreatedAtMs = mensagem.created_date ? new Date(mensagem.created_date).getTime() : null;
+        const exibidaEm = Date.now();
+        console.info('[CRM atendimento diagnóstico] mensagem no cache da tela', {
+          messageId: mensagem.id,
+          conversationId: conversaId,
+          dbCreatedAt: mensagem.created_date || null,
+          cacheObservedAt: new Date(exibidaEm).toISOString(),
+          dbToCacheMs: dbCreatedAtMs ? exibidaEm - dbCreatedAtMs : null,
+        });
+      });
+  }, [mensagens, conversaId]);
+
   // Ultima mensagem recebida do cliente ('entrada') na conversa aberta -- base da janela de 24h.
   const ultimaMensagemClienteEm = useMemo(() => {
     for (let i = mensagens.length - 1; i >= 0; i -= 1) {

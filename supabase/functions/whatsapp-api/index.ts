@@ -522,6 +522,7 @@ async function callAi(openaiApiKey: string, history: { autor: string; conteudo: 
 }
 
 serve(async (req) => {
+  const webhookReceivedAt = new Date().toISOString();
   const corsHeaders = buildCorsHeaders(req);
 
   if (req.method === 'OPTIONS') {
@@ -812,7 +813,7 @@ serve(async (req) => {
           ? `[${uploaded.tipo === 'imagem' ? 'Imagem' : uploaded.tipo === 'audio' ? 'Áudio' : 'Documento'}]${incoming.text ? ` ${incoming.text}` : ''}`
           : incoming.text;
 
-      await sql`
+      const [gravada] = await sql`
         insert into gestao_crm.mensagens_atendimento
           (conversa_id, direcao, autor, conteudo, metadados, tipo_conteudo, midia_url, midia_mime_type, midia_nome_arquivo)
         values (
@@ -829,7 +830,20 @@ serve(async (req) => {
           ${uploaded?.mimeType ?? null},
           ${uploaded?.nomeArquivo ?? null}
         )
+        returning id, criado_em
       `;
+
+      console.info('[CRM atendimento diagnóstico] mensagem recebida gravada', {
+        provider,
+        whatsappMessageId: incoming.messageId,
+        messageId: gravada?.id ?? null,
+        conversationId: conversa.id,
+        webhookReceivedAt,
+        dbCreatedAt: gravada?.criado_em ?? null,
+        webhookToInsertMs: gravada?.criado_em
+          ? new Date(gravada.criado_em).getTime() - new Date(webhookReceivedAt).getTime()
+          : null,
+      });
 
       await sql`
         update gestao_crm.conversas_atendimento
