@@ -20,7 +20,6 @@ import {
   AlarmClock,
   LayoutDashboard,
   Target,
-  CalendarClock,
   Paperclip,
   FileText,
   Handshake,
@@ -136,10 +135,14 @@ export default function LeadViewer({ open, onOpenChange, lead, onEdit, onCreateA
     enabled: open && Boolean(lead?.id),
   });
   const atividades = atividadesPage.rows || [];
-  const agendamentos = useMemo(
-    () => atividades.filter((atividade) => atividade.status === 'planejada'),
-    [atividades],
-  );
+  // "Agendamentos" nao e' uma entidade separada (so' atividade com status='planejada') -- em vez
+  // de uma secao a parte duplicando a mesma informacao, as planejadas sobem para o topo da lista
+  // de Atividades, preservando a ordem (-created_date) dentro de cada grupo.
+  const atividadesOrdenadas = useMemo(() => {
+    const planejadas = atividades.filter((atividade) => atividade.status === 'planejada');
+    const demais = atividades.filter((atividade) => atividade.status !== 'planejada');
+    return [...planejadas, ...demais];
+  }, [atividades]);
   const { data: historicoPage = { rows: [] } } = useQuery({
     queryKey: ['lead-historico-viewer', lead?.id],
     queryFn: () => crmDataClient.entities.HistoricoAtendimento.listPage({
@@ -286,7 +289,6 @@ export default function LeadViewer({ open, onOpenChange, lead, onEdit, onCreateA
     { key: 'visao_geral', label: 'Visão Geral', icon: LayoutDashboard },
     { key: 'dados_pessoais', label: 'Dados Pessoais', icon: UserRound },
     { key: 'qualificacao', label: 'Qualificação', icon: Target },
-    { key: 'agendamentos', label: 'Agendamentos', icon: CalendarClock, count: agendamentos.length },
     { key: 'documentos', label: 'Documentos', icon: Paperclip, count: anexos.length },
     { key: 'atividades', label: 'Atividades', icon: AlarmClock, count: atividades.length },
     { key: 'propostas', label: 'Propostas', icon: FileText, count: propostas.length },
@@ -412,25 +414,6 @@ export default function LeadViewer({ open, onOpenChange, lead, onEdit, onCreateA
               )
             ) : null}
 
-            {section === 'agendamentos' ? (
-              <Block icon={CalendarClock} title="Agendamentos">
-                <div className="space-y-1.5 md:col-span-2">
-                  {agendamentos.length === 0 ? (
-                    <EmptyState>Nenhuma atividade planejada para este lead.</EmptyState>
-                  ) : (
-                    agendamentos.map((atividade) => (
-                      <EventoCard
-                        key={atividade.id}
-                        evento={atividade}
-                        compact
-                        onClick={() => onSelectActivity?.(atividade)}
-                      />
-                    ))
-                  )}
-                </div>
-              </Block>
-            ) : null}
-
             {section === 'documentos' ? (
               <Block
                 icon={Paperclip}
@@ -503,7 +486,7 @@ export default function LeadViewer({ open, onOpenChange, lead, onEdit, onCreateA
                     <EmptyState>Nenhuma atividade registrada.</EmptyState>
                   ) : (
                     <>
-                      {(showAllAtividades ? atividades : atividades.slice(0, ATIVIDADES_VISIVEIS)).map((atividade) => (
+                      {(showAllAtividades ? atividadesOrdenadas : atividadesOrdenadas.slice(0, ATIVIDADES_VISIVEIS)).map((atividade) => (
                         <EventoCard
                           key={atividade.id}
                           evento={atividade}

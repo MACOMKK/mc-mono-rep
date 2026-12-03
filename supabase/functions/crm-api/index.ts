@@ -3003,6 +3003,21 @@ Deno.serve(async (request) => {
         return json({ error: 'Atividade deve estar vinculada a um lead.' }, 400);
       }
 
+      // resultado = 'venda_realizada' passou a exigir a criacao de uma gestao_crm.vendas de
+      // verdade na mesma transacao (20261202120000_crm_activity_venda_realizada_requires_venda.sql):
+      // sem isso, gestao_crm.apply_activity_outcome() nao move mais o lead pra etapa ganho, pra
+      // nao deixar conversao sem venda (sem baixa de estoque, sem valor/forma de pagamento, sem
+      // historico venda_fechada). Mesma validacao de close_venda, feita antes de abrir a
+      // transacao pra falhar rapido.
+      const isVendaRealizada = payloadRaw.resultado === 'venda_realizada';
+      let vendaPayloadRaw: Record<string, unknown> = {};
+      if (isVendaRealizada) {
+        vendaPayloadRaw = sanitizePayload('vendas', body.vendaPayload || {});
+        if (!vendaPayloadRaw.veiculo_estoque_id) return json({ error: 'Selecione o veiculo vendido.' }, 400);
+        const vendaValidationError = validateVendaPayload(vendaPayloadRaw);
+        if (vendaValidationError) return json({ error: vendaValidationError }, 400);
+      }
+
       const result = await withTransaction(sql, async (transaction) => {
         let eventoRow;
         if (eventoId) {
@@ -3015,6 +3030,20 @@ Deno.serve(async (request) => {
           const insertQuery = buildInsertQuery(CRM_SCHEMA, 'atendimentos', insertPayload);
           const rows = await transaction.unsafe(insertQuery.text, insertQuery.values);
           eventoRow = rows[0];
+        }
+
+        let vendaRow = null;
+        if (isVendaRealizada) {
+          const vendaPayload: Record<string, unknown> = {
+            ...vendaPayloadRaw,
+            proposta_id: null,
+            lead_id: eventoRow.lead_id,
+            cliente_id: eventoRow.cliente_id,
+          };
+          if (collaborator?.id) vendaPayload.criado_por = collaborator.id;
+          const insertVenda = buildInsertQuery(CRM_SCHEMA, 'vendas', vendaPayload);
+          const vendaRows = await transaction.unsafe(insertVenda.text, insertVenda.values);
+          vendaRow = vendaRows[0];
         }
 
         if (body.historico) {
@@ -3061,7 +3090,7 @@ Deno.serve(async (request) => {
           }
         }
 
-        return { evento: eventoRow };
+        return { evento: eventoRow, venda: vendaRow };
       });
 
       return json(result);
