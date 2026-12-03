@@ -102,16 +102,36 @@ async function listUnidadesParaTriagem(
 function buildPerguntaTriagem(opcoes: TriagemOpcao[], invalida = false) {
   const lista = opcoes.map((o) => `${o.numero}. ${o.nome}`).join('\n');
   const prefixo = invalida ? 'Não entendi sua resposta. ' : '';
-  return `${prefixo}Para encaminhar seu atendimento, responda com o número da sua unidade:\n${lista}`;
+  return `${prefixo}Qual unidade fica mais próxima de você:\n${lista}`;
 }
 
-// Aceita so' um numero puro que bata com uma das opcoes mostradas -- nunca reconsulta
-// public.unidades, so' interpreta contra o snapshot persistido em triagem_unidade_opcoes.
+function normalizarTextoTriagem(texto: string) {
+  return texto
+    .trim()
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[̀-ͯ]/g, '');
+}
+
+// Aceita o numero mostrado ou o nome da unidade (tolerante a acento/caixa, ex. "belem",
+// "Belém", "quero ir pra Belém") -- nunca reconsulta public.unidades, so' interpreta contra o
+// snapshot persistido em triagem_unidade_opcoes. Nome ambiguo (casa mais de uma opcao) ou sem
+// match nenhum retorna null, igual a uma resposta invalida.
 function parseRespostaTriagem(texto: string, opcoes: TriagemOpcao[]): TriagemOpcao | null {
-  const match = String(texto || '').trim().match(/^(\d+)$/);
-  if (!match) return null;
-  const numero = Number(match[1]);
-  return opcoes.find((o) => o.numero === numero) ?? null;
+  const bruto = String(texto || '').trim();
+  const matchNumero = bruto.match(/^(\d+)$/);
+  if (matchNumero) {
+    const numero = Number(matchNumero[1]);
+    return opcoes.find((o) => o.numero === numero) ?? null;
+  }
+
+  const normalizado = normalizarTextoTriagem(bruto);
+  if (!normalizado) return null;
+  const encontrados = opcoes.filter((o) => {
+    const nomeNormalizado = normalizarTextoTriagem(o.nome);
+    return new RegExp(`\\b${nomeNormalizado}\\b`).test(normalizado);
+  });
+  return encontrados.length === 1 ? encontrados[0] : null;
 }
 
 // Cria o lead automatico da triagem dentro de uma transacao (withTransaction, nunca sql.begin() --

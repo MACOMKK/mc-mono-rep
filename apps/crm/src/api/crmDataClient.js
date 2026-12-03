@@ -1563,6 +1563,25 @@ const FilaAtendimentoRepository = {
   },
 };
 
+// resultado = 'venda_realizada' exige criar a venda na mesma chamada (ver
+// 20261202120000_crm_activity_venda_realizada_requires_venda.sql): sem isso o lead nao e mais
+// convertido pela conclusao da atividade. Reaproveitado por create() e update() -- a atividade
+// pode ja nascer concluida com esse resultado (criada direto como "Concluida"), nao so ser
+// editada depois.
+function buildVendaPayload(data) {
+  if (data.status !== 'concluida' || data.resultado !== 'venda_realizada' || !data.venda) {
+    return null;
+  }
+  return {
+    veiculo_estoque_id: data.venda.veiculo_estoque_id,
+    vendedor_id: data.venda.vendedor_id || null,
+    valor_final: toNullableNumber(data.venda.valor_final),
+    forma_pagamento: data.venda.forma_pagamento || 'a_vista',
+    desconto_valor: toNullableNumber(data.venda.desconto_valor) ?? 0,
+    motivo_status_id: data.motivo_status_id,
+  };
+}
+
 const EventoRepository = {
   ...createListRepository('Evento', crmApi.atendimentos, mapEventoRow),
 
@@ -1585,6 +1604,7 @@ const EventoRepository = {
         tipo: 'atendimento',
         descricao: `${payload.titulo || 'Atividade'} - ${payload.status}`,
       },
+      vendaPayload: buildVendaPayload(data),
     });
 
     return mapEventoRow(result.evento);
@@ -1622,21 +1642,6 @@ const EventoRepository = {
       };
     }
 
-    // resultado = 'venda_realizada' exige criar a venda na mesma chamada (ver
-    // 20261202120000_crm_activity_venda_realizada_requires_venda.sql): sem isso o lead nao e mais
-    // convertido pela conclusao da atividade.
-    let vendaPayload = null;
-    if (data.status === 'concluida' && data.resultado === 'venda_realizada' && data.venda) {
-      vendaPayload = {
-        veiculo_estoque_id: data.venda.veiculo_estoque_id,
-        vendedor_id: data.venda.vendedor_id || null,
-        valor_final: toNullableNumber(data.venda.valor_final),
-        forma_pagamento: data.venda.forma_pagamento || 'a_vista',
-        desconto_valor: toNullableNumber(data.venda.desconto_valor) ?? 0,
-        motivo_status_id: data.motivo_status_id,
-      };
-    }
-
     const result = await crmApi.atendimentos.saveFull({
       eventoId: id,
       payload,
@@ -1645,7 +1650,7 @@ const EventoRepository = {
         descricao: `${payload.titulo || 'Atividade'} - ${payload.status}`,
       },
       proximaAtividade,
-      vendaPayload,
+      vendaPayload: buildVendaPayload(data),
     });
 
     return mapEventoRow(result.evento);
