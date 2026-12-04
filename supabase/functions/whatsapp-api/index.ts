@@ -144,9 +144,10 @@ async function criarLeadWhatsapp(
     nome: string | null;
     unidadeId: string;
     clienteIdExistente: string | null;
+    pipelineDestinoNome: string | null;
   },
 ): Promise<{ id: string; clienteId: string }> {
-  const { telefoneNormalizadoConversa, nome, unidadeId, clienteIdExistente } = params;
+  const { telefoneNormalizadoConversa, nome, unidadeId, clienteIdExistente, pipelineDestinoNome } = params;
   const candidatos = telefoneNacionalCandidatos(telefoneNormalizadoConversa);
   const telefoneNacional = candidatos[0];
   const nomeLead = (nome || '').trim() || 'Contato WhatsApp';
@@ -187,9 +188,27 @@ async function criarLeadWhatsapp(
 
   await tx`select set_config('gestao_crm.skip_auto_distribution', 'on', true)`;
 
+  // Pipeline de destino e' opcional e configuravel sem deploy: campo "pipeline_destino_nome" na
+  // config da integracao do WhatsApp ativa (Console > Integracoes). Comparacao por nome
+  // normalizado (lower/trim, sem unaccent) -- vazio ou nome sem match cai no pipeline padrao via
+  // gestao_crm.sync_lead_etapa_status(), igual ao comportamento anterior a essa flag.
+  let pipelineId: string | null = null;
+  if (pipelineDestinoNome) {
+    const [pipeline] = await tx`
+      select id from gestao_crm.pipelines
+      where ativo and lower(trim(nome)) = lower(trim(${pipelineDestinoNome}))
+      limit 1
+    `;
+    if (pipeline) {
+      pipelineId = pipeline.id;
+    } else {
+      console.warn(`[whatsapp-api] pipeline_destino_nome "${pipelineDestinoNome}" nao encontrado (ou inativo) -- usando pipeline padrao.`);
+    }
+  }
+
   const [lead] = await tx`
-    insert into gestao_crm.leads (cliente_id, nome, telefone, telefone_normalizado, unidade_id, origem_id)
-    values (${clienteId}, ${nomeLead}, ${telefoneNacional}, ${telefoneNacional}, ${unidadeId}, ${origemWhatsapp.id})
+    insert into gestao_crm.leads (cliente_id, nome, telefone, telefone_normalizado, unidade_id, origem_id, pipeline_id)
+    values (${clienteId}, ${nomeLead}, ${telefoneNacional}, ${telefoneNacional}, ${unidadeId}, ${origemWhatsapp.id}, ${pipelineId})
     returning id
   `;
 
@@ -565,6 +584,15 @@ serve(async (req) => {
   const provider: WhatsappProvider | null = evolutionCredenciais ? 'evolution' : metaCredenciais ? 'meta' : null;
   const metaPhoneNumberId =
     typeof metaCredenciais?.phone_number_id === 'string' ? metaCredenciais.phone_number_id.trim() : null;
+
+  // Pipeline de destino dos leads automaticos do WhatsApp -- config livre na integracao ativa
+  // (chave "pipeline_destino_nome"), sem precisar de migration/deploy pra trocar depois. Ver
+  // criarLeadWhatsapp().
+  const credenciaisAtivas = evolutionCredenciais ?? metaCredenciais;
+  const pipelineDestinoNome =
+    typeof credenciaisAtivas?.pipeline_destino_nome === 'string' && credenciaisAtivas.pipeline_destino_nome.trim()
+      ? credenciaisAtivas.pipeline_destino_nome.trim()
+      : null;
 
   // Verificacao do webhook exigida pela Meta Cloud API na configuracao inicial (a Evolution
   // API nao usa esse handshake, entao isso so importa quando o provedor ativo e' a Meta).
@@ -982,6 +1010,7 @@ serve(async (req) => {
                     nome: conversa.contato_nome ?? incoming.contactName ?? null,
                     unidadeId: unidades[0].unidade_id,
                     clienteIdExistente: conversa.cliente_id ?? null,
+                    pipelineDestinoNome,
                   }),
                 );
                 await sql`
@@ -1009,6 +1038,7 @@ serve(async (req) => {
                   nome: conversa.contato_nome ?? incoming.contactName ?? null,
                   unidadeId: escolhida.unidade_id,
                   clienteIdExistente: conversa.cliente_id ?? null,
+                  pipelineDestinoNome,
                 }),
               );
               await sql`
