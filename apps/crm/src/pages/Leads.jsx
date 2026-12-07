@@ -84,8 +84,25 @@ export default function Leads() {
   const [statusTarget, setStatusTarget] = useState(null); // { lead, etapa }
   const [statusMotivoId, setStatusMotivoId] = useState('');
   const [statusFiltro, setStatusFiltro] = useState('todos'); // 'todos' ou id da etapa
-  const [pipelineId, setPipelineId] = useState(null);
-  const { pipeline, pipelines, etapas, etapasAtivas } = usePipelineEtapas({ pipelineId: pipelineId || undefined });
+  const PIPELINE_ID_STORAGE_KEY = 'crm:leads-pipeline-id';
+  const [pipelineId, setPipelineId] = useState(() => {
+    try { return window.localStorage.getItem(PIPELINE_ID_STORAGE_KEY) || null; } catch { return null; }
+  });
+  const { pipeline, pipelines, etapas, etapasAtivas, leadsContagem } = usePipelineEtapas({ pipelineId: pipelineId || undefined });
+  const contagemPorPipeline = useMemo(() => {
+    const mapa = {};
+    leadsContagem.forEach((item) => { mapa[item.pipeline_id] = Number(item.total) || 0; });
+    return mapa;
+  }, [leadsContagem]);
+  // Id persistido pode ter ficado orfao (pipeline excluido/inativado depois de salvo) --
+  // usePipelineEtapas so cai no fallback padrao/ativo quando pipelineId e falsy, entao sem isso
+  // o Kanban ficaria em branco silenciosamente com um id que nao existe mais na lista.
+  useEffect(() => {
+    if (!pipelineId || pipelines.length === 0) return;
+    if (pipelines.some((item) => item.id === pipelineId)) return;
+    setPipelineId(null);
+    try { window.localStorage.removeItem(PIPELINE_ID_STORAGE_KEY); } catch {}
+  }, [pipelineId, pipelines]);
   const [pipelineMoveTarget, setPipelineMoveTarget] = useState(null); // lead sendo movido de pipeline
   const [movePipelineId, setMovePipelineId] = useState('');
   const [moveEtapaId, setMoveEtapaId] = useState('');
@@ -729,14 +746,32 @@ export default function Leads() {
         </div>
         <div className="flex items-center gap-2">
           {pipelines.length > 1 ? (
-            <Select value={pipeline?.id || ''} onValueChange={(value) => setPipelineId(value)}>
+            <Select
+              value={pipeline?.id || ''}
+              onValueChange={(value) => {
+                setPipelineId(value);
+                try { window.localStorage.setItem(PIPELINE_ID_STORAGE_KEY, value); } catch {}
+              }}
+            >
               <SelectTrigger className="h-9 w-44 rounded-none text-xs font-bold uppercase tracking-wider">
                 <SelectValue placeholder="Pipeline" />
               </SelectTrigger>
               <SelectContent>
-                {pipelines.map((item) => (
-                  <SelectItem key={item.id} value={item.id}>{item.nome}</SelectItem>
-                ))}
+                {pipelines.map((item) => {
+                  const total = contagemPorPipeline[item.id] || 0;
+                  return (
+                    <SelectItem key={item.id} value={item.id}>
+                      <span className="flex items-center gap-2">
+                        {item.nome}
+                        {total > 0 ? (
+                          <span className="inline-flex items-center justify-center min-w-[1.25rem] h-5 px-1 rounded-full bg-muted text-[10px] font-bold">
+                            {total}
+                          </span>
+                        ) : null}
+                      </span>
+                    </SelectItem>
+                  );
+                })}
               </SelectContent>
             </Select>
           ) : null}

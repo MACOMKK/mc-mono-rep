@@ -23,6 +23,7 @@ export function useLeadsCatalogos({ enabled = true } = {}) {
     origensLead: data?.origensLead || [],
     motivosStatus: data?.motivosStatus || [],
     responsaveis: data?.responsaveis || [],
+    leadsContagem: data?.leadsContagem || [],
     isLoading,
   };
 }

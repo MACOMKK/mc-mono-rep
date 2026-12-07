@@ -2036,6 +2036,10 @@ Deno.serve(async (request) => {
       const level = getAccessLevel(access);
       const scopeUnitId = level === 'admin' ? null : (collaborator?.unidade_id || null);
       const scopeCollaboratorId = level === 'usuario' ? collaborator?.id : null;
+      // Contagem de leads por pipeline (para o badge do dropdown em Leads.jsx) precisa do mesmo
+      // escopo de unidade/posse que list/get de leads ja aplicam -- reaproveita buildAccessScope
+      // em vez de duplicar a regra aqui.
+      const leadsAccessPart = buildAccessScope('leads', access, collaborator, 4);
 
       const [row] = await sql.unsafe(
         `
@@ -2053,6 +2057,12 @@ Deno.serve(async (request) => {
           ),
           motivos_data as (
             select * from ${CRM_SCHEMA}.motivos_status order by nome limit 100
+          ),
+          leads_contagem_data as (
+            select l.pipeline_id, count(*) as total
+            from ${CRM_SCHEMA}.leads l
+            ${leadsAccessPart.clause ? `where ${leadsAccessPart.clause}` : ''}
+            group by l.pipeline_id
           ),
           responsaveis_data as (
             select distinct
@@ -2085,9 +2095,10 @@ Deno.serve(async (request) => {
             coalesce((select jsonb_agg(to_jsonb(automacoes_data)) from automacoes_data), '[]'::jsonb) as pipeline_automacoes,
             coalesce((select jsonb_agg(to_jsonb(origens_data)) from origens_data), '[]'::jsonb) as origens_lead,
             coalesce((select jsonb_agg(to_jsonb(motivos_data)) from motivos_data), '[]'::jsonb) as motivos_status,
-            coalesce((select jsonb_agg(to_jsonb(responsaveis_data)) from responsaveis_data), '[]'::jsonb) as responsaveis
+            coalesce((select jsonb_agg(to_jsonb(responsaveis_data)) from responsaveis_data), '[]'::jsonb) as responsaveis,
+            coalesce((select jsonb_agg(to_jsonb(leads_contagem_data)) from leads_contagem_data), '[]'::jsonb) as leads_contagem
         `,
-        [CRM_SYSTEM_SLUG, scopeUnitId, scopeCollaboratorId],
+        [CRM_SYSTEM_SLUG, scopeUnitId, scopeCollaboratorId, ...leadsAccessPart.values],
       );
 
       return json({
@@ -2097,6 +2108,7 @@ Deno.serve(async (request) => {
         origensLead: row?.origens_lead || [],
         motivosStatus: row?.motivos_status || [],
         responsaveis: row?.responsaveis || [],
+        leadsContagem: row?.leads_contagem || [],
       });
     }
 

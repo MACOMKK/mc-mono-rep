@@ -10,6 +10,7 @@ export function usePipelineEtapas({ pipelineId, enabled = true } = {}) {
     pipelines,
     etapasPipeline: etapasTodas,
     pipelineAutomacoes: automacoesTodas,
+    leadsContagem,
     isLoading,
   } = useLeadsCatalogos({ enabled });
 
@@ -37,6 +38,7 @@ export function usePipelineEtapas({ pipelineId, enabled = true } = {}) {
     etapas: etapasOrdenadas,
     etapasAtivas,
     automacoes,
+    leadsContagem,
     isLoading,
   };
 }
