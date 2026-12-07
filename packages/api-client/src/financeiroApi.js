@@ -80,6 +80,7 @@ export const financeiroApi = {
         role: result.role || null,
         mustChangePassword: Boolean(result.must_change_password),
         pode_reprovar_aprovada: Boolean(result.pode_reprovar_aprovada),
+        pode_marcar_recorrencia: Boolean(result.pode_marcar_recorrencia),
       };
     },
     async clearPasswordChangeRequired() {
