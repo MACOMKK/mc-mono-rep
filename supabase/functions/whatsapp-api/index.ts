@@ -897,7 +897,8 @@ serve(async (req) => {
         update gestao_crm.conversas_atendimento
         set ultima_mensagem_em = now(),
             ultima_mensagem_preview = ${truncatePreview(previewTexto)},
-            nao_lida = true
+            nao_lida = true,
+            mensagens_nao_lidas_count = mensagens_nao_lidas_count + 1
         where id = ${conversa.id}
       `;
 
@@ -1126,7 +1127,8 @@ serve(async (req) => {
           update gestao_crm.conversas_atendimento
           set ultima_mensagem_em = now(),
               ultima_mensagem_preview = ${truncatePreview(respostaIa)},
-              nao_lida = true
+              nao_lida = true,
+              mensagens_nao_lidas_count = mensagens_nao_lidas_count + 1
           where id = ${conversa.id}
         `;
       }

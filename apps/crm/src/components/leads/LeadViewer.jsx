@@ -2,6 +2,8 @@ import { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
+import { Badge } from '@/components/ui/badge';
+import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { crmDataClient } from '@/api/crmDataClient';
 import { toast } from '@/components/ui/use-toast';
@@ -29,6 +31,9 @@ import {
   Trash2,
   ArrowLeftRight,
   MessageCircle,
+  Tag,
+  Plus,
+  X,
 } from 'lucide-react';
 
 function formatDate(value) {
@@ -100,6 +105,72 @@ function Block({ icon: Icon, title, children, action }) {
 
 function EmptyState({ children }) {
   return <p className="text-sm text-muted-foreground md:col-span-2">{children}</p>;
+}
+
+// Tags da oportunidade (lead) -- mesmo padrao de TagsConversa (ConversaPainelLateral.jsx) e do
+// bloco de tags de Clientes.jsx, mas campo proprio: distinto de clientes_crm.tags (relacionamento,
+// vale para sempre) e de conversas_atendimento.tags (atendimento especifico) -- aqui a tag vale
+// so enquanto esta oportunidade estiver aberta (ex. "Financiamento aprovado", "Troca", "Urgente").
+function TagsLead({ lead }) {
+  const queryClient = useQueryClient();
+  const [novaTag, setNovaTag] = useState('');
+  const tags = lead.tags || [];
+
+  const tagsMutation = useMutation({
+    mutationFn: (novasTags) => crmDataClient.entities.Lead.updateTags(lead.id, novasTags),
+    onSuccess: () => {
+      setNovaTag('');
+      queryClient.invalidateQueries({ queryKey: ['leads'] });
+      queryClient.invalidateQueries({ queryKey: ['leads-kanban'] });
+    },
+    onError: () => {
+      toast({ title: 'Não foi possível atualizar as tags.', variant: 'destructive' });
+    },
+  });
+
+  function adicionarTag(event) {
+    event.preventDefault();
+    const tag = novaTag.trim();
+    if (!tag || tags.includes(tag)) {
+      setNovaTag('');
+      return;
+    }
+    tagsMutation.mutate([...tags, tag]);
+  }
+
+  function removerTag(tag) {
+    tagsMutation.mutate(tags.filter((item) => item !== tag));
+  }
+
+  return (
+    <Block icon={Tag} title="Tags">
+      <div className="flex flex-col gap-2 md:col-span-2">
+        {tags.length > 0 && (
+          <div className="flex flex-wrap gap-1.5">
+            {tags.map((tag) => (
+              <Badge key={tag} variant="outline" className="flex items-center gap-1 rounded-full border-violet-200 bg-violet-50 text-[10px] text-violet-700">
+                {tag}
+                <button type="button" onClick={() => removerTag(tag)} aria-label={`Remover tag ${tag}`}>
+                  <X className="h-3 w-3" />
+                </button>
+              </Badge>
+            ))}
+          </div>
+        )}
+        <form onSubmit={adicionarTag} className="flex gap-1.5">
+          <Input
+            value={novaTag}
+            onChange={(event) => setNovaTag(event.target.value)}
+            placeholder="Adicionar tag..."
+            className="h-8 text-sm"
+          />
+          <Button type="submit" variant="outline" size="sm" disabled={tagsMutation.isPending || !novaTag.trim()}>
+            <Plus className="h-3.5 w-3.5" />
+          </Button>
+        </form>
+      </div>
+    </Block>
+  );
 }
 
 const ATIVIDADES_VISIVEIS = 4;
@@ -351,6 +422,7 @@ export default function LeadViewer({ open, onOpenChange, lead, onEdit, onCreateA
                     <Item label="Motivo da perda">{lead.motivo_perda || '-'}</Item>
                   ) : null}
                 </Block>
+                <TagsLead lead={lead} />
                 <Block icon={Store} title="Responsável">
                   <Item label="Empresa">{lead.empresa || '-'}</Item>
                   <Item label="Responsável">{lead.responsavel_nome || 'Distribuicao automatica'}</Item>

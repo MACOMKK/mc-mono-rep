@@ -205,6 +205,7 @@ function mapLeadRow(row = {}) {
           ? 'alerta'
           : 'no_prazo',
     observacoes: row.observacoes || '',
+    tags: row.tags || [],
     ...baseDates(row),
   };
 }

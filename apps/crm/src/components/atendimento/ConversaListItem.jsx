@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Clock, Headset, Phone, ShieldCheck, Zap } from 'lucide-react';
+import { Check, Clock, Headset, MailOpen, Phone, ShieldCheck, Zap } from 'lucide-react';
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
 import { Badge } from '@/components/ui/badge';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
@@ -106,19 +106,21 @@ function iniciais(nome = '') {
     .toUpperCase();
 }
 
-export default function ConversaListItem({ conversa, isActive, onClick, providerWhatsapp }) {
+export default function ConversaListItem({ conversa, isActive, onClick, onMarcarLida, onResolver, providerWhatsapp }) {
   const titulo = conversa.cliente_nome || formatTelefone(conversa.telefone_normalizado);
   const naoLida = Boolean(conversa.nao_lida);
+  const totalNaoLidas = Number(conversa.mensagens_nao_lidas_count) || 0;
   const sigla = iniciais(conversa.cliente_nome);
   const tags = conversa.tags || [];
   const slaPendente = Boolean(conversa.sla_primeira_resposta_em) && !conversa.primeira_resposta_humana_em;
+  const primeiroNomeAtendente = conversa.atendente_nome ? conversa.atendente_nome.trim().split(/\s+/)[0] : '';
 
   return (
     <button
       type="button"
       onClick={onClick}
       className={cn(
-        'relative flex w-full gap-3 border-b border-border px-3 py-3 text-left transition-colors hover:bg-accent/40',
+        'group relative flex w-full gap-3 border-b border-border px-3 py-3 text-left transition-colors hover:bg-accent/40',
         isActive && 'border-l-4 border-l-primary bg-accent',
       )}
     >
@@ -130,7 +132,51 @@ export default function ConversaListItem({ conversa, isActive, onClick, provider
       <div className="flex min-w-0 flex-1 flex-col gap-1">
         <div className="flex items-center justify-between gap-2">
           <span className="truncate text-sm font-bold">{titulo}</span>
-          <span className="shrink-0 text-[11px] text-muted-foreground">{formatHora(conversa.ultima_mensagem_em)}</span>
+          <span className="shrink-0 text-[11px] text-muted-foreground group-hover:hidden">
+            {formatHora(conversa.ultima_mensagem_em)}
+          </span>
+          <div className="hidden shrink-0 items-center gap-1 group-hover:flex">
+            {naoLida ? (
+              <span
+                role="button"
+                tabIndex={0}
+                title="Marcar como lida"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onMarcarLida?.(conversa.id);
+                }}
+                onKeyDown={(event) => {
+                  if (event.key !== 'Enter' && event.key !== ' ') return;
+                  event.preventDefault();
+                  event.stopPropagation();
+                  onMarcarLida?.(conversa.id);
+                }}
+                className="rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
+              >
+                <MailOpen className="h-3.5 w-3.5" />
+              </span>
+            ) : null}
+            {conversa.status !== 'encerrada' ? (
+              <span
+                role="button"
+                tabIndex={0}
+                title="Resolver conversa"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onResolver?.(conversa.id);
+                }}
+                onKeyDown={(event) => {
+                  if (event.key !== 'Enter' && event.key !== ' ') return;
+                  event.preventDefault();
+                  event.stopPropagation();
+                  onResolver?.(conversa.id);
+                }}
+                className="rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
+              >
+                <Check className="h-3.5 w-3.5" />
+              </span>
+            ) : null}
+          </div>
         </div>
         {conversa.ultima_mensagem_preview ? (
           <p className={cn('truncate text-xs', naoLida ? 'font-semibold text-foreground' : 'text-muted-foreground')}>
@@ -149,15 +195,15 @@ export default function ConversaListItem({ conversa, isActive, onClick, provider
               {tag}
             </Badge>
           ))}
-          {conversa.atendente_nome ? (
+          {primeiroNomeAtendente ? (
             <Badge variant="outline" className="flex items-center gap-1 rounded-full border-emerald-200 bg-emerald-50 px-2 py-0 text-[10px] font-semibold text-emerald-700">
               <Headset className="h-2.5 w-2.5" />
-              {conversa.atendente_nome}
+              {primeiroNomeAtendente}
             </Badge>
           ) : null}
           {naoLida ? (
-            <span className="ml-auto flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-red-500 text-[10px] font-bold text-white">
-              1
+            <span className="ml-auto flex h-4 min-w-[1rem] shrink-0 items-center justify-center rounded-full bg-red-500 px-1 text-[10px] font-bold text-white">
+              {totalNaoLidas > 9 ? '9+' : totalNaoLidas || 1}
             </span>
           ) : null}
         </div>

@@ -13,12 +13,20 @@ import {
   ArrowDown,
   ChevronUp,
   ChevronDown,
+  Filter,
   X,
 } from 'lucide-react';
 import { atendimentoApi } from '@/api/atendimentoApi';
 import { cn } from '@/lib/utils';
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
 import { Button } from '@/components/ui/button';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
 import { Input } from '@/components/ui/input';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { toast } from '@/components/ui/use-toast';
@@ -52,6 +60,15 @@ const JANELA_ATENDIMENTO_MS = 24 * 60 * 60 * 1000;
 
 function aguardar(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+// DIAGNOSTICO TEMPORARIO (ver plano "flash para aba Todos"): mesmo flag de debug ja usado abaixo
+// pra log de mensagem recebida -- reaproveitado aqui pra capturar remount/troca de abaStatus
+// durante uma atualizacao Realtime. Remover junto com os useEffect que o chamam assim que a causa
+// for confirmada.
+function logDebugAtendimento(label, data) {
+  if (window.localStorage.getItem('crm:debug-atendimento') !== '1') return;
+  console.info(`[CRM atendimento diagnóstico] ${label}`, { ...data, timestamp: new Date().toISOString() });
 }
 
 function mesmoDia(a, b) {
@@ -153,7 +170,7 @@ export default function Atendimento() {
   const isMobile = useIsMobile();
   const [conversaId, setConversaId] = useState(null);
   const [filtro, setFiltro] = useState('todas');
-  const [abaStatus, setAbaStatus] = useState('todas');
+  const [abaStatus, setAbaStatus] = useState('em_atendimento');
   const [busca, setBusca] = useState('');
   const [showJumpToBottom, setShowJumpToBottom] = useState(false);
   const [buscaMensagensAberta, setBuscaMensagensAberta] = useState(false);
@@ -173,13 +190,36 @@ export default function Atendimento() {
   const envioEmFilaRef = useRef(Promise.resolve());
   const mensagemRefs = useRef(new Map());
 
-  const { data: conversas = [], isLoading: isLoadingConversas } = useQuery({
+  const { data: conversas = [], isLoading: isLoadingConversas, isFetching: isFetchingConversas } = useQuery({
     queryKey: ['conversas-atendimento'],
     queryFn: () => atendimentoApi.listConversas(),
     // Rede de seguranca para o Realtime: conversa de contato novo (sem lead/cliente) pode nao
     // gerar evento postgres_changes para o usuario (RLS), e o card so aparecia com F5.
     refetchInterval: 20000,
   });
+
+  // DIAGNOSTICO TEMPORARIO (ver logDebugAtendimento acima): registra mount/unmount do componente
+  // e toda troca de abaStatus, pra confirmar se o "flash" pra aba Todos relatado e' um remount,
+  // uma chamada real a setAbaStatus, ou so' percepcao visual sem mudanca de estado.
+  useEffect(() => {
+    logDebugAtendimento('MOUNT Atendimento', {});
+    return () => logDebugAtendimento('UNMOUNT Atendimento', {});
+  }, []);
+
+  useEffect(() => {
+    logDebugAtendimento('render Atendimento', {
+      abaStatus,
+      filtro,
+      conversaId,
+      conversasCount: conversas.length,
+      isLoadingConversas,
+      isFetchingConversas,
+    });
+  });
+
+  useEffect(() => {
+    logDebugAtendimento('abaStatus mudou', { abaStatus, stack: new Error().stack });
+  }, [abaStatus]);
 
   // Canal ativo (Meta API oficial ou Evolution) + checagem ativa de conexao (nao so' "tem
   // credencial cadastrada" -- ver checkWhatsappConnection* em _shared/whatsapp.ts). Refetch
@@ -552,6 +592,31 @@ export default function Atendimento() {
     },
   });
 
+  // Acoes rapidas direto no card da lista (sem abrir a conversa) -- diferente de encerrarMutation/
+  // marcacao automatica de lida (useEffect acima), que operam sobre a conversa aberta no momento.
+  const marcarLidaCardMutation = useMutation({
+    mutationFn: (conversaCardId) => atendimentoApi.marcarConversaLida(conversaCardId),
+    onSuccess: (_data, conversaCardId) => {
+      queryClient.setQueryData(['conversas-atendimento'], (old = []) =>
+        old.map((item) => (item.id === conversaCardId ? { ...item, nao_lida: false } : item)),
+      );
+    },
+    onError: (error) => {
+      toast({ title: 'Erro ao marcar como lida', description: error?.message, variant: 'destructive' });
+    },
+  });
+
+  const resolverCardMutation = useMutation({
+    mutationFn: (conversaCardId) => atendimentoApi.encerrarConversa(conversaCardId),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['conversas-atendimento'] });
+      toast({ title: 'Conversa encerrada' });
+    },
+    onError: (error) => {
+      toast({ title: 'Erro ao encerrar conversa', description: error?.message, variant: 'destructive' });
+    },
+  });
+
   return (
     <div className="flex h-full">
       {/* No mobile so' uma coluna fica visivel por vez (lista OU conversa) -- as duas juntas (mais
@@ -599,19 +664,32 @@ export default function Atendimento() {
             </span>
           ) : null}
         </div>
-        <div className="flex flex-wrap gap-1.5 px-3 pb-2.5">
-          {FILTROS_CONVERSA.map((item) => (
-            <Button
-              key={item.value}
-              type="button"
-              size="sm"
-              variant={filtro === item.value ? 'default' : 'outline'}
-              className="h-6 whitespace-nowrap rounded-full px-2.5 text-[10.5px] font-semibold"
-              onClick={() => setFiltro(item.value)}
-            >
-              {item.label}
-            </Button>
-          ))}
+        <div className="flex px-3 pb-2.5">
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button
+                type="button"
+                size="sm"
+                variant={filtro === 'todas' ? 'outline' : 'default'}
+                className="h-7 gap-1.5 rounded-full px-3 text-[11px] font-semibold"
+              >
+                <Filter className="h-3 w-3" />
+                Filtros
+                {filtro !== 'todas'
+                  ? ` · ${FILTROS_CONVERSA.find((item) => item.value === filtro)?.label}`
+                  : ''}
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="start" className="w-48">
+              <DropdownMenuRadioGroup value={filtro} onValueChange={setFiltro}>
+                {FILTROS_CONVERSA.map((item) => (
+                  <DropdownMenuRadioItem key={item.value} value={item.value}>
+                    {item.label}
+                  </DropdownMenuRadioItem>
+                ))}
+              </DropdownMenuRadioGroup>
+            </DropdownMenuContent>
+          </DropdownMenu>
         </div>
         <div className="flex items-stretch border-y border-border">
           <div className="flex min-w-0 flex-1 overflow-x-auto">
@@ -664,6 +742,8 @@ export default function Atendimento() {
                 conversa={conversa}
                 isActive={conversa.id === conversaId}
                 onClick={() => setConversaId(conversa.id)}
+                onMarcarLida={(id) => marcarLidaCardMutation.mutate(id)}
+                onResolver={(id) => resolverCardMutation.mutate(id)}
                 providerWhatsapp={providerWhatsapp?.provider}
               />
             ))

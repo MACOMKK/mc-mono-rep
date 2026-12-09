@@ -91,6 +91,7 @@ const ENTITY_CONFIG = {
       'sla_primeiro_contato_em',
       'observacoes',
       'eh_teste',
+      'tags',
     ],
   },
   atendimentos: {
@@ -1831,7 +1832,8 @@ Deno.serve(async (request) => {
           rows = await sql.unsafe(insertQuery.text, insertQuery.values);
           await sql.unsafe(
             `update ${CRM_SCHEMA}.conversas_atendimento
-             set ultima_mensagem_em = now(), ultima_mensagem_preview = $2, nao_lida = false
+             set ultima_mensagem_em = now(), ultima_mensagem_preview = $2, nao_lida = false,
+                 mensagens_nao_lidas_count = 0
              where id = $1;`,
             [conversaId, preview],
           );
@@ -3759,6 +3761,12 @@ Deno.serve(async (request) => {
           return { identidadeRow, extensaoRow };
         });
         return json({ row: { ...existingRow, ...extensaoRow, ...identidadeRow } });
+      }
+      // Marcar como lida (botao "Marcar como lida" do card, ConversaListItem.jsx) so manda
+      // nao_lida=false -- zera tambem o contador real de nao lidas junto, senao ele ficaria preso
+      // no valor acumulado ate a proxima mensagem chegar (ver mensagens_nao_lidas_count).
+      if (entity === 'conversas_atendimento' && payload.nao_lida === false) {
+        payload.mensagens_nao_lidas_count = 0;
       }
       const query = buildUpdateQuery(config.schema ?? CRM_SCHEMA, config.table, id, payload);
       const rows = await sql.unsafe(query.text, query.values);

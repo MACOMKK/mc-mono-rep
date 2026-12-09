@@ -545,6 +545,70 @@ function TagsConversa({ conversa }) {
   );
 }
 
+// Tags da oportunidade (lead) -- substitui o MOCK_TAGS de MaisInformacoesMock por dado real,
+// mesmo padrao de TagsConversa acima, mas campo proprio do lead (nao confundir com
+// clientes_crm.tags/conversas_atendimento.tags, cada um com proposito/ciclo de vida diferente --
+// ver apps/crm/CLAUDE.md).
+function TagsLead({ lead }) {
+  const queryClient = useQueryClient();
+  const [novaTag, setNovaTag] = useState('');
+  const tags = lead.tags || [];
+
+  const tagsMutation = useMutation({
+    mutationFn: (novasTags) => crmDataClient.entities.Lead.updateTags(lead.id, novasTags),
+    onSuccess: (updated) => {
+      queryClient.setQueryData(['atendimento-painel-lead', lead.id], (old) => (old ? { ...old, tags: updated.tags } : old));
+      setNovaTag('');
+    },
+    onError: () => {
+      toast({ title: 'Não foi possível atualizar as tags.', variant: 'destructive' });
+    },
+  });
+
+  function adicionarTag(event) {
+    event.preventDefault();
+    const tag = novaTag.trim();
+    if (!tag || tags.includes(tag)) {
+      setNovaTag('');
+      return;
+    }
+    tagsMutation.mutate([...tags, tag]);
+  }
+
+  function removerTag(tag) {
+    tagsMutation.mutate(tags.filter((item) => item !== tag));
+  }
+
+  return (
+    <div className="flex flex-col gap-2 rounded-lg border border-border bg-background px-3 py-3">
+      <span className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">Tags do lead</span>
+      {tags.length > 0 && (
+        <div className="flex flex-wrap gap-1.5">
+          {tags.map((tag) => (
+            <Badge key={tag} variant="outline" className="flex items-center gap-1 rounded-full border-violet-200 bg-violet-50 text-[10px] text-violet-700">
+              {tag}
+              <button type="button" onClick={() => removerTag(tag)} aria-label={`Remover tag ${tag}`}>
+                <X className="h-3 w-3" />
+              </button>
+            </Badge>
+          ))}
+        </div>
+      )}
+      <form onSubmit={adicionarTag} className="flex gap-1.5">
+        <Input
+          value={novaTag}
+          onChange={(event) => setNovaTag(event.target.value)}
+          placeholder="Adicionar tag..."
+          className="h-8 text-sm"
+        />
+        <Button type="submit" variant="outline" size="sm" disabled={tagsMutation.isPending || !novaTag.trim()}>
+          <Plus className="h-3.5 w-3.5" />
+        </Button>
+      </form>
+    </div>
+  );
+}
+
 export default function ConversaPainelLateral({ conversa, onClose }) {
   const leadId = conversa?.lead_id || '';
   const clienteId = !leadId && conversa?.cliente_id ? conversa.cliente_id : '';
@@ -611,8 +675,7 @@ export default function ConversaPainelLateral({ conversa, onClose }) {
             <Campo label="Responsável">{lead.responsavel_nome}</Campo>
 
             <NotaInternaLead lead={lead} />
-
-            <MaisInformacoesMock />
+            <TagsLead lead={lead} />
           </>
         ) : clienteId && cliente ? (
           <>

@@ -18,6 +18,7 @@ function mapConversaRow(row = {}) {
     ultima_mensagem_em: row.ultima_mensagem_em || null,
     ultima_mensagem_preview: row.ultima_mensagem_preview || '',
     nao_lida: Boolean(row.nao_lida),
+    mensagens_nao_lidas_count: Number(row.mensagens_nao_lidas_count) || 0,
     tags: row.tags || [],
     // Prioridade: nome do cliente/lead vinculado (cadastro nosso) > nome que o proprio
     // WhatsApp mandou (contato_nome, so' existe quando ainda nao ha vinculo) > nenhum (cai

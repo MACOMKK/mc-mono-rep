@@ -223,6 +223,7 @@ function mapLeadRow(row = {}) {
     sla_status: slaStatus,
     observacoes: row.observacoes || '',
     eh_teste: Boolean(row.eh_teste),
+    tags: row.tags || [],
     ...mapBaseDates(row),
   };
 }
@@ -995,6 +996,16 @@ const LeadRepository = {
     }
 
     return lead;
+  },
+
+  // O update generico de 'leads' no crm-api devolve so a linha crua da tabela (sem os joins de
+  // origem/responsavel/sla que o list/get tem) -- diferente de Cliente.updateTags, que funciona
+  // com mapClienteRow porque o backend mescla com a linha ja carregada. Aqui devolvemos so o
+  // campo que mudou, para quem chama atualizar apenas `tags` no cache (mesmo padrao do
+  // TagsConversa em ConversaPainelLateral.jsx, que tambem so usa `updated.tags`).
+  async updateTags(id, tags) {
+    const row = await crmApi.leads.update(id, { tags });
+    return { id: row.id, tags: row.tags || [] };
   },
 
 };
