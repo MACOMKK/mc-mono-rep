@@ -118,7 +118,6 @@ const FILTROS_CONVERSA = [
 // Abas por status da conversa (conversas_atendimento.status) -- "Em atendimento" e "Aguardando"
 // usam os mesmos valores/rotulos ja exibidos no badge de status de cada card (ConversaListItem.jsx).
 const ABAS_STATUS = [
-  { value: 'todas', label: 'Todas', status: null },
   { value: 'em_atendimento', label: 'Em atendimento', status: 'aberta' },
   { value: 'aguardando', label: 'Aguardando', status: 'aguardando_humano' },
   { value: 'finalizados', label: 'Finalizados', status: 'encerrada' },
