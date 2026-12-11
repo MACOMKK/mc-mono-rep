@@ -332,6 +332,10 @@ export const crmApi = {
       const result = await invokeCrm({ action: 'get_whatsapp_provider' });
       return { provider: result.provider || null, connected: Boolean(result.connected) };
     },
+    async getPipelineDestinoWhatsapp() {
+      const result = await invokeCrm({ action: 'get_whatsapp_pipeline_destino' });
+      return result.pipeline_id || null;
+    },
     // payload: { telefone } | { leadId } | { clienteId } -- cria ou reabre a conversa do numero.
     async iniciar(payload) {
       const result = await invokeCrm({ action: 'iniciar_conversa_atendimento', ...payload });

@@ -286,7 +286,7 @@ const ENTITY_CONFIG = {
     table: 'conversas_atendimento',
     orderBy: 'ultima_mensagem_em',
     orderDirection: 'desc',
-    allowedFields: ['lead_id', 'cliente_id', 'status', 'ultima_mensagem_em', 'nao_lida', 'tags'],
+    allowedFields: ['lead_id', 'cliente_id', 'status', 'ultima_mensagem_em', 'nao_lida', 'tags', 'triagem_unidade_estado'],
   },
   mensagens_atendimento: {
     table: 'mensagens_atendimento',
@@ -1509,6 +1509,43 @@ Deno.serve(async (request) => {
       }
 
       return json({ provider, connected });
+    }
+
+    // Pipeline de destino configurado na integracao de WhatsApp ativa (campo
+    // "pipeline_destino_nome", Console > Integracoes) -- mesma resolucao usada pelo whatsapp-api
+    // ao criar lead automatico (ver criarLeadWhatsapp). Usado pelo botao "Criar lead a partir do
+    // contato" (Atendimento) pra pre-selecionar o pipeline certo em vez de sempre cair no padrao
+    // (bug real: numero vinculado ao kanban "Consorcio" criava lead no "Comercial").
+    if (action === 'get_whatsapp_pipeline_destino') {
+      if (!supabaseUrl || !supabaseServiceRoleKey) {
+        return json({ error: 'Integracao de WhatsApp nao configurada (SUPABASE_SERVICE_ROLE_KEY ausente).' }, 500);
+      }
+      const evolutionCredenciais = await loadIntegracaoCredenciais('whatsapp_evolution', {
+        supabaseUrl,
+        serviceRoleKey: supabaseServiceRoleKey,
+      });
+      const metaCredenciais = evolutionCredenciais
+        ? null
+        : await loadIntegracaoCredenciais('whatsapp_meta', { supabaseUrl, serviceRoleKey: supabaseServiceRoleKey });
+      const credenciaisAtivas = evolutionCredenciais ?? metaCredenciais;
+      const pipelineDestinoNome =
+        typeof credenciaisAtivas?.pipeline_destino_nome === 'string' && credenciaisAtivas.pipeline_destino_nome.trim()
+          ? credenciaisAtivas.pipeline_destino_nome.trim()
+          : null;
+
+      let pipelineId: string | null = null;
+      if (pipelineDestinoNome) {
+        const [pipeline] = await sql`
+          select id from gestao_crm.pipelines
+          where ativo and lower(trim(nome)) = lower(trim(${pipelineDestinoNome}))
+          limit 1
+        `;
+        if (pipeline) {
+          pipelineId = pipeline.id;
+        }
+      }
+
+      return json({ pipeline_id: pipelineId });
     }
 
     // Resposta manual do atendente na tela Atendimento -- diferente do create generico de

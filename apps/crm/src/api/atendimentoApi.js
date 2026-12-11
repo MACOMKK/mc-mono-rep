@@ -91,7 +91,13 @@ async function marcarConversaLida(conversaId) {
 
 async function vincularLead(conversaId, leadId) {
   if (!conversaId || !leadId) return;
-  await crmApi.conversas_atendimento.update(conversaId, { lead_id: leadId });
+  // Reseta a triagem de unidade pra 'resolvido' ao vincular um lead manualmente -- sem isso, uma
+  // conversa que tinha ficado 'desistido' (triagem sem resposta valida, ver whatsapp-api) fica
+  // travada nesse estado pra sempre, mesmo depois de um humano resolver o caso na mao: o gate da
+  // triagem (`estado == null || estado === 'resolvido'`) nunca mais reavalia, e o cliente nao
+  // recebe a pergunta de unidade de novo se esse lead depois fechar (perdido) e ele voltar a
+  // falar no WhatsApp.
+  await crmApi.conversas_atendimento.update(conversaId, { lead_id: leadId, triagem_unidade_estado: 'resolvido' });
 }
 
 async function updateTags(conversaId, tags) {
@@ -224,6 +230,13 @@ async function getProviderWhatsapp() {
   return crmApi.conversas_atendimento.getProviderWhatsapp();
 }
 
+// Pipeline configurado na integracao de WhatsApp ativa (Console > Integracoes, campo
+// "pipeline_destino_nome") -- usado pra pre-selecionar o kanban certo ao criar lead a partir de
+// um contato do Atendimento, em vez de sempre cair no pipeline padrao.
+async function getPipelineDestinoWhatsapp() {
+  return crmApi.conversas_atendimento.getPipelineDestinoWhatsapp();
+}
+
 export const atendimentoApi = {
   listConversas,
   iniciarConversa,
@@ -234,6 +247,7 @@ export const atendimentoApi = {
   enviarMensagemManual,
   listTemplatesWhatsapp,
   getProviderWhatsapp,
+  getPipelineDestinoWhatsapp,
   marcarConversaLida,
   vincularLead,
   updateTags,

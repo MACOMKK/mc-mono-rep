@@ -370,7 +370,16 @@ function VincularLeadPanel({ conversa }) {
     [origensLead],
   );
 
-  const { pipeline, etapasAtivas } = usePipelineEtapas({});
+  // Pipeline configurado na integracao de WhatsApp ativa (ex.: numero do Consorcio deve criar
+  // lead no kanban "Consorcio", nao no padrao "Comercial") -- mesma resolucao que o whatsapp-api
+  // usa pro lead automatico; sem isso o botao "Criar lead a partir do contato" sempre caia no
+  // pipeline padrao, ignorando o numero de origem.
+  const { data: pipelineDestinoId } = useQuery({
+    queryKey: ['whatsapp-pipeline-destino'],
+    queryFn: () => atendimentoApi.getPipelineDestinoWhatsapp(),
+    staleTime: 5 * 60 * 1000,
+  });
+  const { pipeline, etapasAtivas } = usePipelineEtapas({ pipelineId: pipelineDestinoId || undefined });
   const etapaInicial = useMemo(
     () => etapasAtivas.find((etapa) => etapa.id === pipeline?.etapa_inicial_id) || etapasAtivas[0] || null,
     [etapasAtivas, pipeline],
