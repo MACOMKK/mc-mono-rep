@@ -290,10 +290,11 @@ function NotasConversa({ conversa }) {
   );
 }
 
-// Card "Transferencia de conversa entre atendentes" (Fase 1, item 6 do roadmap de
-// Atendimento): atendente_id e' quem esta tocando a conversa agora, independente do
-// responsavel_id do lead -- reaproveita list_responsaveis (mesmo seletor do campo
-// "Responsavel" do LeadForm) para listar os colaboradores elegiveis.
+// Card "Transferencia de atendimento" (Fase 1, item 6 do roadmap de Atendimento): "atendente da
+// conversa" e "responsavel do lead" sao a mesma coisa (decisao de produto -- equipe pequena, sem
+// atendente separado de vendedor). Edita leads.responsavel_id do lead vinculado -- reaproveita
+// list_responsaveis (mesmo seletor do campo "Responsavel" do LeadForm). So aparece quando a
+// conversa tem lead vinculado (sem lead nao ha responsavel pra trocar).
 function TransferirAtendente({ conversa }) {
   const queryClient = useQueryClient();
 
@@ -307,26 +308,30 @@ function TransferirAtendente({ conversa }) {
     onSuccess: (updated) => {
       if (!updated) return;
       queryClient.setQueryData(['conversas-atendimento'], (old = []) =>
-        old.map((item) => (item.id === conversa.id ? { ...item, atendente_id: updated.atendente_id, atendente_nome: updated.atendente_nome } : item)));
+        old.map((item) => (item.id === conversa.id
+          ? { ...item, responsavel_id: updated.responsavel_id, responsavel_nome: updated.responsavel_nome }
+          : item)));
       queryClient.invalidateQueries({ queryKey: ['atendimento-notas-conversa', conversa.id] });
-      toast({ title: updated.atendente_id ? 'Conversa transferida.' : 'Atendente removido da conversa.' });
+      toast({ title: updated.responsavel_id ? 'Conversa transferida.' : 'Responsavel removido do lead.' });
     },
     onError: () => {
       toast({ title: 'Não foi possível transferir a conversa.', variant: 'destructive' });
     },
   });
 
+  if (!conversa.lead_id) return null;
+
   return (
     <div className="flex flex-col gap-2 rounded-lg border border-border bg-background px-3 py-3">
-      <span className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">Atendente da conversa</span>
+      <span className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">Responsável pelo atendimento</span>
       <Select
-        value={conversa.atendente_id || 'ninguem'}
+        value={conversa.responsavel_id || 'ninguem'}
         onValueChange={(value) => transferirMutation.mutate(value === 'ninguem' ? '' : value)}
         disabled={transferirMutation.isPending}
       >
-        <SelectTrigger className="h-8 text-sm"><SelectValue placeholder="Sem atendente" /></SelectTrigger>
+        <SelectTrigger className="h-8 text-sm"><SelectValue placeholder="Sem responsável" /></SelectTrigger>
         <SelectContent>
-          <SelectItem value="ninguem">Sem atendente</SelectItem>
+          <SelectItem value="ninguem">Sem responsável</SelectItem>
           {responsaveis.map((responsavel) => (
             <SelectItem key={responsavel.id} value={responsavel.id}>{responsavel.nome}</SelectItem>
           ))}
@@ -676,6 +681,15 @@ export default function ConversaPainelLateral({ conversa, onClose }) {
 
             <NotaInternaLead lead={lead} />
             <TagsLead lead={lead} />
+
+            {lead.etapa_tipo === 'perdido' ? (
+              <>
+                <p className="text-sm text-muted-foreground">
+                  Esse lead foi perdido. Pra continuar o atendimento, vincule ou crie um novo lead.
+                </p>
+                <VincularLeadPanel conversa={conversa} />
+              </>
+            ) : null}
           </>
         ) : clienteId && cliente ? (
           <>

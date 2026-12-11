@@ -113,7 +113,7 @@ export default function ConversaListItem({ conversa, isActive, onClick, onMarcar
   const sigla = iniciais(conversa.cliente_nome);
   const tags = conversa.tags || [];
   const slaPendente = Boolean(conversa.sla_primeira_resposta_em) && !conversa.primeira_resposta_humana_em;
-  const primeiroNomeAtendente = conversa.atendente_nome ? conversa.atendente_nome.trim().split(/\s+/)[0] : '';
+  const primeiroNomeAtendente = conversa.responsavel_nome ? conversa.responsavel_nome.trim().split(/\s+/)[0] : '';
 
   return (
     <button

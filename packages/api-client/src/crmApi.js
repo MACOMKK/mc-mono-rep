@@ -213,14 +213,6 @@ export const crmApi = {
       return invokeCrm({ action: 'clear_crm_test_data', confirm: 'LIMPAR-DADOS-CRM', confirmar_global: true });
     },
   },
-  fila_atendimento: {
-    async getConfig() {
-      return invokeCrm({ action: 'get_fila_atendimento_config' });
-    },
-    async saveConfig(payload) {
-      return invokeCrm({ action: 'save_fila_atendimento_config', ...payload });
-    },
-  },
   clientes: {
     ...buildEntity('clientes'),
     async buscar(busca) {

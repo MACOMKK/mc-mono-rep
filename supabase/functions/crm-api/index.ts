@@ -1174,12 +1174,12 @@ function buildListSelect(entity: EntityName) {
       select conversas_atendimento.*,
         case when cli.id is null then null else json_build_object('id', cli.id, 'nome', cp.nome) end as cliente,
         case when ld.id is null then null else json_build_object('id', ld.id, 'nome', ld.nome, 'responsavel_id', ld.responsavel_id) end as lead,
-        atd.nome as atendente_nome
+        resp.nome as responsavel_nome
       from ${CRM_SCHEMA}.conversas_atendimento
       left join ${CRM_SCHEMA}.clientes_crm cli on cli.id = conversas_atendimento.cliente_id
       left join public.clientes cp on cp.id = cli.id
       left join ${CRM_SCHEMA}.leads ld on ld.id = conversas_atendimento.lead_id
-      left join public.colaboradores atd on atd.id = conversas_atendimento.atendente_id
+      left join public.colaboradores resp on resp.id = ld.responsavel_id
     `;
   }
 
@@ -1858,10 +1858,10 @@ Deno.serve(async (request) => {
     // o cliente mandava a primeira mensagem. Aqui so cria/reabre a conversa -- a 1a mensagem sai
     // pelo send_atendimento_mensagem de sempre (composer da tela).
     // Regras espelham o webhook: uma conversa por telefone (reaproveita/reabre a existente) e
-    // vinculo lead > cliente. Diferencas deliberadas: nasce 'aguardando_humano' (a IA nao responde
-    // o cliente no lugar do atendente que puxou a conversa) e com atendente_id = quem iniciou
-    // (o trigger da fila nao redistribui, e o escopo de acesso deixa o nao-admin ver a conversa
-    // mesmo sem lead/cliente -- ver access-scope.ts).
+    // vinculo lead > cliente. Diferenca deliberada: nasce 'aguardando_humano' (a IA nao responde
+    // o cliente no lugar de quem puxou a conversa). Quem fica "responsavel" e' o responsavel_id
+    // do lead vinculado (ou ninguem, se o lead nao tiver um ainda) -- nao ha mais atendente_id
+    // proprio da conversa, ver apps/crm/CLAUDE.md.
     if (action === 'iniciar_conversa_atendimento') {
       const leadId = typeof body.leadId === 'string' ? body.leadId.trim() : '';
       const clienteId = typeof body.clienteId === 'string' ? body.clienteId.trim() : '';
@@ -1944,17 +1944,16 @@ Deno.serve(async (request) => {
             409,
           );
         }
-        // Atendente iniciou a conversa: pausa a IA (qualquer status), vincula ao lead/cliente
-        // se a conversa ainda nao tiver vinculo e assume se estiver sem atendente.
+        // Atendente iniciou a conversa: pausa a IA (qualquer status) e vincula ao lead/cliente
+        // se a conversa ainda nao tiver vinculo.
         const semVinculo = 'lead_id is null and cliente_id is null';
         await sql.unsafe(
           `update ${CRM_SCHEMA}.conversas_atendimento
            set status = 'aguardando_humano',
                lead_id = case when ${semVinculo} then $2::uuid else lead_id end,
-               cliente_id = case when ${semVinculo} then $3::uuid else cliente_id end,
-               atendente_id = coalesce(atendente_id, $4::uuid)
+               cliente_id = case when ${semVinculo} then $3::uuid else cliente_id end
            where id = $1;`,
-          [conversaExistente.id, vinculoLeadId, vinculoClienteId, collaborator?.id ?? null],
+          [conversaExistente.id, vinculoLeadId, vinculoClienteId],
         );
         const row = await ensureEntityAccess('conversas_atendimento', String(conversaExistente.id), access, collaborator);
         return json({ row, created: false });
@@ -1962,10 +1961,10 @@ Deno.serve(async (request) => {
 
       const [novaConversa] = await sql.unsafe(
         `insert into ${CRM_SCHEMA}.conversas_atendimento
-           (telefone_normalizado, lead_id, cliente_id, status, atendente_id)
-         values ($1, $2, $3, 'aguardando_humano', $4)
+           (telefone_normalizado, lead_id, cliente_id, status)
+         values ($1, $2, $3, 'aguardando_humano')
          returning id;`,
-        [telefoneNormalizado, vinculoLeadId, vinculoClienteId, collaborator?.id ?? null],
+        [telefoneNormalizado, vinculoLeadId, vinculoClienteId],
       );
 
       const notaQuery = buildInsertQuery(CRM_SCHEMA, 'notas_conversa', {
@@ -1980,10 +1979,11 @@ Deno.serve(async (request) => {
       return json({ row, created: true });
     }
 
-    // Transferencia de conversa entre atendentes (Fase 1, item 6 do roadmap de Atendimento):
-    // atendente_id e' independente do responsavel_id do lead -- atualiza quem esta tocando a
-    // conversa agora e deixa um registro automatico em notas_conversa (tipo='sistema'), igual
-    // a um log de auditoria simples, visivel no mesmo historico das notas manuais.
+    // Transferencia de atendimento (Fase 1, item 6 do roadmap de Atendimento): "atendente da
+    // conversa" e "responsavel do lead" sao a mesma coisa (decisao de produto -- equipe pequena,
+    // sem atendente separado de vendedor). Esta action atualiza leads.responsavel_id do lead
+    // vinculado a conversa e deixa um registro automatico em notas_conversa (tipo='sistema').
+    // So' funciona se a conversa tiver lead vinculado -- sem lead nao ha responsavel pra trocar.
     if (action === 'transferir_atendimento') {
       const conversaId = typeof body.conversaId === 'string' ? body.conversaId : '';
       const atendenteIdRaw = typeof body.atendenteId === 'string' ? body.atendenteId.trim() : '';
@@ -1993,6 +1993,14 @@ Deno.serve(async (request) => {
 
       await ensureEntityAccess('conversas_atendimento', conversaId, access, collaborator);
 
+      const [conversaAtual] = await sql.unsafe(
+        `select id, lead_id from ${CRM_SCHEMA}.conversas_atendimento where id = $1 limit 1;`,
+        [conversaId],
+      );
+      if (!conversaAtual?.lead_id) {
+        return json({ error: 'Esta conversa nao tem lead vinculado -- vincule um lead antes de definir o responsavel.' }, 400);
+      }
+
       let atendenteNome = '';
       if (atendenteIdRaw) {
         const [atendenteRow] = await sql.unsafe(
@@ -2000,19 +2008,20 @@ Deno.serve(async (request) => {
           [atendenteIdRaw],
         );
         if (!atendenteRow) {
-          return json({ error: 'Atendente nao encontrado ou inativo.' }, 400);
+          return json({ error: 'Colaborador nao encontrado ou inativo.' }, 400);
         }
         atendenteNome = String(atendenteRow.nome || '');
       }
 
-      const [conversaAtualizada] = await sql.unsafe(
-        `update ${CRM_SCHEMA}.conversas_atendimento set atendente_id = $2 where id = $1 returning *;`,
-        [conversaId, atendenteIdRaw || null],
+      await ensureLeadAccessLight(String(conversaAtual.lead_id), access, collaborator);
+      await sql.unsafe(
+        `update ${CRM_SCHEMA}.leads set responsavel_id = $2 where id = $1;`,
+        [conversaAtual.lead_id, atendenteIdRaw || null],
       );
 
       const notaConteudo = atendenteIdRaw
         ? `Conversa transferida para ${atendenteNome || 'outro atendente'}.`
-        : 'Atendente removido da conversa.';
+        : 'Responsavel removido do lead.';
       const notaQuery = buildInsertQuery(CRM_SCHEMA, 'notas_conversa', {
         conversa_id: conversaId,
         colaborador_id: collaborator?.id ?? null,
@@ -2021,9 +2030,8 @@ Deno.serve(async (request) => {
       });
       await sql.unsafe(notaQuery.text, notaQuery.values);
 
-      return json({
-        row: conversaAtualizada ? { ...conversaAtualizada, atendente_nome: atendenteNome } : null,
-      });
+      const row = await ensureEntityAccess('conversas_atendimento', conversaId, access, collaborator);
+      return json({ row });
     }
 
     if (action === 'list_catalogos_leads') {
@@ -2549,126 +2557,6 @@ Deno.serve(async (request) => {
           `, [unitId, collaboratorIds, ativos, limites]);
         }
       });
-
-      return json({ success: true });
-    }
-
-    // Fila/distribuicao automatica de conversas de atendimento (Fase 1, item 5 do roadmap): o
-    // atendente_id e' atribuido por um trigger BEFORE INSERT em conversas_atendimento
-    // (gestao_crm.prepare_conversa_atendimento, ver migration 20261107100000), espelhando
-    // get_distribution_config/save_distribution_config (leads) -- mas sem unidade_id, porque uma
-    // conversa nova pode nao ter lead/cliente vinculado ainda e portanto nao tem unidade. Gestor
-    // so edita participacao do proprio time; os campos globais do singleton sao admin-only.
-    if (action === 'get_fila_atendimento_config') {
-      ensureCanConfigure(access);
-      const scopeUnitId = String(access?.nivel_acesso) === 'admin'
-        ? null
-        : (collaborator?.unidade_id || null);
-      const [config] = await sql.unsafe(`
-        select ativa, estrategia, limite_padrao_conversas_ativas
-        from ${CRM_SCHEMA}.configuracao_fila_atendimento
-        where id = true;
-      `);
-      const atendentes = await sql.unsafe(`
-        select
-          c.id,
-          c.nome,
-          c.email,
-          c.unidade_id,
-          coalesce(af.ativo, true) as ativo,
-          af.limite_conversas_ativas,
-          af.ultimo_atendimento_atribuido_em,
-          count(ca.id)::integer as conversas_ativas
-        from public.colaboradores c
-        join public.acessos_usuario_sistema aus on aus.colaborador_id = c.id and aus.ativo = true
-        join public.sistemas s on s.id = aus.sistema_id and s.slug = $1 and s.ativo = true
-        left join ${CRM_SCHEMA}.atendentes_fila af on af.colaborador_id = c.id
-        left join ${CRM_SCHEMA}.conversas_atendimento ca
-          on ca.atendente_id = c.id
-         and ca.status in ('aberta', 'aguardando_humano')
-        where c.status <> 'inativo'
-          and ($2::uuid is null or c.unidade_id = $2::uuid)
-        group by c.id, c.nome, c.email, c.unidade_id, af.ativo,
-          af.limite_conversas_ativas, af.ultimo_atendimento_atribuido_em
-        order by c.nome;
-      `, [CRM_SYSTEM_SLUG, scopeUnitId]);
-      return json({
-        config: config
-          ? config
-          : { ativa: true, estrategia: 'rodizio', limite_padrao_conversas_ativas: null },
-        atendentes,
-      });
-    }
-
-    if (action === 'save_fila_atendimento_config') {
-      ensureCanConfigure(access);
-      const nivelAcesso = String(access?.nivel_acesso || '');
-      const atendentes = Array.isArray(body.atendentes) ? body.atendentes : [];
-      const alterouConfigGlobal = body.ativa !== undefined
-        || body.estrategia !== undefined
-        || body.limite_padrao_conversas_ativas !== undefined;
-
-      if (alterouConfigGlobal && nivelAcesso !== 'admin') {
-        return json({ error: 'Apenas administradores podem alterar as regras globais da fila.' }, 403);
-      }
-
-      if (alterouConfigGlobal) {
-        const strategy = String(body.estrategia || 'rodizio');
-        const defaultLimit = body.limite_padrao_conversas_ativas === null || body.limite_padrao_conversas_ativas === ''
-          ? null
-          : Number(body.limite_padrao_conversas_ativas);
-
-        if (!['rodizio', 'menor_carga'].includes(strategy)) return json({ error: 'Estrategia invalida.' }, 400);
-        if (defaultLimit !== null && (!Number.isInteger(defaultLimit) || defaultLimit < 1)) {
-          return json({ error: 'O limite padrao deve ser um numero maior que zero.' }, 400);
-        }
-
-        await sql.unsafe(`
-          update ${CRM_SCHEMA}.configuracao_fila_atendimento
-          set ativa = $1, estrategia = $2, limite_padrao_conversas_ativas = $3
-          where id = true;
-        `, [body.ativa !== false, strategy, defaultLimit]);
-      }
-
-      const atendentesById = new Map<string, { ativo: boolean; limite: number | null }>();
-      for (const atendente of atendentes) {
-        const collaboratorId = String(atendente?.colaborador_id || '');
-        if (!collaboratorId) continue;
-        const limit = atendente?.limite_conversas_ativas === null || atendente?.limite_conversas_ativas === ''
-          ? null
-          : Number(atendente.limite_conversas_ativas);
-        if (limit !== null && (!Number.isInteger(limit) || limit < 1)) {
-          return json({ error: 'O limite individual deve ser maior que zero.' }, 400);
-        }
-        atendentesById.set(collaboratorId, { ativo: atendente.ativo !== false, limite: limit });
-      }
-
-      if (atendentesById.size > 0) {
-        const collaboratorIds = [...atendentesById.keys()];
-
-        if (nivelAcesso === 'gestor') {
-          const [{ fora_de_escopo }] = await sql.unsafe(`
-            select count(*)::integer as fora_de_escopo
-            from public.colaboradores
-            where id = any($1::uuid[]) and unidade_id is distinct from $2;
-          `, [collaboratorIds, collaborator?.unidade_id || null]);
-          if (fora_de_escopo > 0) {
-            return json({ error: 'Gestores podem configurar somente atendentes da propria unidade.' }, 403);
-          }
-        }
-
-        const ativos = collaboratorIds.map((id) => atendentesById.get(id)!.ativo);
-        const limites = collaboratorIds.map((id) => atendentesById.get(id)!.limite);
-
-        await sql.unsafe(`
-          insert into ${CRM_SCHEMA}.atendentes_fila (colaborador_id, ativo, limite_conversas_ativas)
-          select v.colaborador_id, v.ativo, v.limite_conversas_ativas
-          from unnest($1::uuid[], $2::boolean[], $3::int[]) as v(colaborador_id, ativo, limite_conversas_ativas)
-          on conflict (colaborador_id) do update set
-            ativo = excluded.ativo,
-            limite_conversas_ativas = excluded.limite_conversas_ativas;
-        `, [collaboratorIds, ativos, limites]);
-      }
 
       return json({ success: true });
     }

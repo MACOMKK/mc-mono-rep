@@ -10,6 +10,13 @@ import {
 } from '../_shared/whatsapp.ts';
 import { downloadMediaMeta, downloadMediaEvolution, uploadMedia, type MediaTipo } from '../_shared/whatsappMedia.ts';
 import { normalizePhone, telefoneNacionalCandidatos } from '../_shared/phone.ts';
+import { notificar } from '../_shared/notificacoes.ts';
+
+// Numero de vezes que a pergunta de triagem de unidade e' reenviada apos uma resposta invalida
+// antes de desistir (ver fluxo mais abaixo). Subiu de 1 pra 3 (2026-12-10) depois de um teste real
+// mostrar que 1 tentativa e' pouco -- cliente que erra a resposta caia direto no limbo. Ao
+// esgotar de verdade, ver resolverSemUnidadeDescoberta: nao cria lead, so notifica os admins.
+const TRIAGEM_MAX_TENTATIVAS = 3;
 
 // gestao_crm nao e' exposto via PostgREST (so acessivel por conexao direta Postgres) --
 // mesmo padrao ja usado em crm-api/index.ts. Nao usar supabase-js .schema(...).from(...)
@@ -90,7 +97,9 @@ async function listUnidadesParaTriagem(
   empresaId: string,
 ): Promise<TriagemOpcao[]> {
   const unidades = await sql`
-    select id, nome from public.unidades where empresa_id = ${empresaId} order by nome asc
+    select id, nome from public.unidades
+    where empresa_id = ${empresaId} and ativo = true
+    order by nome asc
   `;
   return unidades.map((u: { id: string; nome: string }, i: number) => ({
     numero: i + 1,
@@ -186,7 +195,9 @@ async function criarLeadWhatsapp(
     throw new Error('Origem de lead "WhatsApp" nao encontrada em gestao_crm.origens_lead.');
   }
 
-  await tx`select set_config('gestao_crm.skip_auto_distribution', 'on', true)`;
+  // Lead de WhatsApp roda a mesma distribuicao automatica (rodizio/menor-carga) de um lead
+  // manual -- unificacao "atendente da conversa" = "responsavel do lead" (nao ha mais fila de
+  // atendimento separada; ver apps/crm/CLAUDE.md).
 
   // Pipeline de destino e' opcional e configuravel sem deploy: campo "pipeline_destino_nome" na
   // config da integracao do WhatsApp ativa (Console > Integracoes). Comparacao por nome
@@ -213,6 +224,84 @@ async function criarLeadWhatsapp(
   `;
 
   return { id: lead.id, clienteId };
+}
+
+// Avisa todos os admins do CRM (sino + push) quando a triagem de unidade desiste de verdade
+// (ver resolverSemUnidadeDescoberta) -- sem isso a conversa fica igual a qualquer outra
+// "aguardando humano", sem ninguem notado que precisa agir. Mesmo padrao de audiencia por nivel
+// de acesso usado em crm-api/index.ts (action list_responsaveis). O link abre direto a conversa
+// certa no Atendimento (mesmo deep-link por telefone que Atendimento.jsx ja usa), de onde o
+// admin usa o botao "Criar lead a partir do contato" (ja existe, com dropdown de unidade real)
+// pra criar o lead na unidade certa -- sem unidade virtual nem lead automatico.
+async function notificarAdminsTriagemSemUnidade(
+  tx: ReturnType<typeof createSql>,
+  params: { conversaId: string; telefoneNormalizado: string; nome: string },
+) {
+  const admins = await tx`
+    select distinct c.id
+    from public.colaboradores c
+    join public.acessos_usuario_sistema aus on aus.colaborador_id = c.id and aus.ativo = true
+    join public.sistemas s on s.id = aus.sistema_id and s.slug = 'crm' and s.ativo = true
+    where aus.nivel_acesso = 'admin' and c.status <> 'inativo'
+  `;
+  const adminIds = admins.map((row: { id: string }) => row.id);
+  if (adminIds.length === 0) return;
+
+  await notificar(tx, {
+    sistema: 'crm',
+    destinatarios: adminIds,
+    titulo: 'Triagem de unidade sem resposta',
+    mensagem: `${params.nome} (${params.telefoneNormalizado}) nao conseguiu informar a unidade -- abra a conversa e crie o lead na unidade certa.`,
+    tipo: 'triagem_unidade_sem_resposta',
+    referenciaTipo: 'conversa',
+    referenciaId: params.conversaId,
+    link: `/atendimento?telefone=${params.telefoneNormalizado}`,
+    push: true,
+  });
+}
+
+// Chamado nos dois pontos em que a triagem de unidade nao conseguiu descobrir a unidade do
+// contato (0 unidades disponiveis pra perguntar, ou cliente esgotou as tentativas de resposta
+// valida). Nao cria lead nenhum -- so marca `desistido` (comportamento legado) e notifica os
+// admins do CRM, que abrem a conversa pelo link e usam o botao "Criar lead a partir do contato"
+// (ja existe) pra escolher a unidade real. Ninguem mais reavalia essa conversa depois (ver
+// comentario no bloco de triagem mais abaixo).
+async function resolverSemUnidadeDescoberta(
+  sqlExec: ReturnType<typeof createSql>,
+  params: {
+    conversa: Record<string, unknown> & { id: string };
+    telefoneNormalizado: string;
+    nome: string | null;
+    statusAoDesistir?: string | null;
+  },
+): Promise<Record<string, unknown>> {
+  const { conversa, telefoneNormalizado, nome, statusAoDesistir } = params;
+
+  if (statusAoDesistir) {
+    await sqlExec`
+      update gestao_crm.conversas_atendimento
+      set triagem_unidade_estado = 'desistido', status = ${statusAoDesistir}
+      where id = ${conversa.id}
+    `;
+  } else {
+    await sqlExec`
+      update gestao_crm.conversas_atendimento
+      set triagem_unidade_estado = 'desistido'
+      where id = ${conversa.id}
+    `;
+  }
+
+  await notificarAdminsTriagemSemUnidade(sqlExec, {
+    conversaId: conversa.id,
+    telefoneNormalizado,
+    nome: nome || 'Contato WhatsApp',
+  }).catch((error) => console.error('Falha ao notificar admins sobre triagem sem unidade:', getErrorMessage(error)));
+
+  return {
+    ...conversa,
+    triagem_unidade_estado: 'desistido',
+    ...(statusAoDesistir ? { status: statusAoDesistir } : {}),
+  };
 }
 
 function bytesToHex(bytes: ArrayBuffer) {
@@ -1021,11 +1110,14 @@ serve(async (req) => {
                 `;
                 conversa = { ...conversa, lead_id: novoLead.id, cliente_id: novoLead.clienteId, triagem_unidade_estado: 'resolvido' };
               } else {
-                // 0 ou 1 unidade indisponivel pra perguntar, ou feature desligada, ou sem como
-                // enviar texto agora -- fallback = comportamento legado (conversa sem lead
-                // automatico); marca 'desistido' pra nao reavaliar isso a cada mensagem nova.
-                await sql`update gestao_crm.conversas_atendimento set triagem_unidade_estado = 'desistido' where id = ${conversa.id}`;
-                conversa = { ...conversa, triagem_unidade_estado: 'desistido' };
+                // 0 unidades disponiveis pra perguntar (feature desligada, empresa_slug nao
+                // configurado, ou sem como enviar texto agora) -- sem unidade real pra oferecer.
+                // Marca 'desistido' e notifica os admins (ver resolverSemUnidadeDescoberta).
+                conversa = await resolverSemUnidadeDescoberta(sql, {
+                  conversa,
+                  telefoneNormalizado,
+                  nome: conversa.contato_nome ?? incoming.contactName ?? null,
+                });
               }
             }
           } else if (conversa.triagem_unidade_estado === 'perguntado') {
@@ -1055,23 +1147,25 @@ serve(async (req) => {
                 await registrarMensagemSaidaTriagem(confirmacao);
               }
               triagemHandled = true;
-            } else if ((conversa.triagem_unidade_tentativas ?? 0) < 1 && podeEnviarTexto) {
+            } else if ((conversa.triagem_unidade_tentativas ?? 0) < TRIAGEM_MAX_TENTATIVAS && podeEnviarTexto) {
+              const tentativasAtual = (conversa.triagem_unidade_tentativas ?? 0) + 1;
               const textoPergunta = buildPerguntaTriagem(opcoes, true);
               await enviarTextoSaida(textoPergunta);
-              await sql`update gestao_crm.conversas_atendimento set triagem_unidade_tentativas = 1 where id = ${conversa.id}`;
+              await sql`update gestao_crm.conversas_atendimento set triagem_unidade_tentativas = ${tentativasAtual} where id = ${conversa.id}`;
               await registrarMensagemSaidaTriagem(textoPergunta);
-              conversa = { ...conversa, triagem_unidade_tentativas: 1 };
+              conversa = { ...conversa, triagem_unidade_tentativas: tentativasAtual };
               triagemHandled = true;
             } else {
-              // Esgotou a tentativa (ou nao ha mais como enviar texto): desiste de perguntar e
-              // escalona pra atendente humano decidir a unidade manualmente. Nunca mais pergunta
-              // nesta conversa a partir daqui.
-              await sql`
-                update gestao_crm.conversas_atendimento
-                set triagem_unidade_estado = 'desistido', status = 'aguardando_humano'
-                where id = ${conversa.id}
-              `;
-              conversa = { ...conversa, triagem_unidade_estado: 'desistido', status: 'aguardando_humano' };
+              // Esgotou as tentativas (ou nao ha mais como enviar texto). Marca 'desistido' +
+              // escalona pra atendente humano decidir manualmente, e notifica os admins (ver
+              // resolverSemUnidadeDescoberta) -- nunca mais pergunta nesta conversa a partir
+              // daqui.
+              conversa = await resolverSemUnidadeDescoberta(sql, {
+                conversa,
+                telefoneNormalizado,
+                nome: conversa.contato_nome ?? incoming.contactName ?? null,
+                statusAoDesistir: 'aguardando_humano',
+              });
               triagemHandled = true;
             }
           }

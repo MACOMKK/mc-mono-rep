@@ -25,8 +25,7 @@ function mapConversaRow(row = {}) {
     // pro telefone na tela, ver ConversaListItem.jsx/Atendimento.jsx).
     cliente_nome: row.cliente?.nome || row.lead?.nome || row.contato_nome || '',
     responsavel_id: row.lead?.responsavel_id || '',
-    atendente_id: row.atendente_id || '',
-    atendente_nome: row.atendente_nome || '',
+    responsavel_nome: row.responsavel_nome || '',
     created_date: row.criado_em || null,
     updated_date: row.atualizado_em || null,
   };
@@ -100,8 +99,9 @@ async function updateTags(conversaId, tags) {
   return mapConversaRow(row);
 }
 
-// Transfere o "atendente do chat" (atendente_id), distinto do responsavel_id do lead -- ver
-// action transferir_atendimento em crm-api/index.ts. atendenteId vazio remove o atendente.
+// Troca o responsavel do lead vinculado a conversa (acao transferir_atendimento em
+// crm-api/index.ts -- "atendente da conversa" e "responsavel do lead" sao a mesma coisa).
+// atendenteId vazio remove o responsavel. So funciona se a conversa tiver lead vinculado.
 async function transferirConversa(conversaId, atendenteId) {
   if (!conversaId) return null;
   const row = await crmApi.conversas_atendimento.transferir({ conversaId, atendenteId: atendenteId || '' });

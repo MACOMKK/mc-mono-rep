@@ -117,9 +117,9 @@ reais de clientes; modo Evolution API segue sem chamada real confirmada.
 diferentes**: a conversa guarda com DDI (13 dígitos, vem do WhatsApp) e `leads`/`public.clientes`
 guardam sem DDI (10/11 dígitos) — o vínculo compara via `telefoneNacionalCandidatos` de
 `supabase/functions/_shared/phone.ts` (até 2026-11-12 o webhook comparava direto e nunca vinculava).
-Conversa sem vínculo (número desconhecido) fica visível para admin e para quem é o
-`atendente_id` dela (`access-scope.ts`). A RLS de leitura de `conversas_atendimento`/
-`mensagens_atendimento` usa `crm_has_access()` desde `20261130110000_crm_atendimento_rls_sem_restricao_posse.sql`
+Conversa sem vínculo (número desconhecido) fica visível pra qualquer um com acesso ao CRM. A RLS
+de leitura de `conversas_atendimento`/`mensagens_atendimento` usa `crm_has_access()` desde
+`20261130110000_crm_atendimento_rls_sem_restricao_posse.sql`
 — qualquer usuário com acesso ao CRM (admin/gestor/usuario) recebe o Realtime dela, não só admin
 (comportamento anterior, já corrigido). O `refetchInterval` de 20s da lista continua como rede de
 segurança para o caso de o Realtime não entregar por outro motivo (ver seção "Realtime" abaixo).
@@ -129,7 +129,7 @@ clienteId }`): botão "Nova conversa" no Atendimento (`NovaConversaDialog.jsx`) 
 na ficha do lead (`LeadViewer.jsx`) e do cliente (`Clientes.jsx`), que navegam para
 `/atendimento?lead=<id>` / `?cliente=<id>` (também aceita `?telefone=`). Uma conversa por
 telefone: se já existe, reaproveita (reabre se `encerrada`); senão cria com vínculo lead > cliente,
-`status = 'aguardando_humano'` (IA pausada) e `atendente_id` = quem iniciou, mais nota de sistema.
+`status = 'aguardando_humano'` (IA pausada), mais nota de sistema registrando quem iniciou.
 A 1ª mensagem sai pelo `send_atendimento_mensagem` normal. Com a **Meta** (API oficial), texto
 livre só vale até 24h após a última mensagem do cliente: o `send_atendimento_mensagem` barra fora
 da janela com erro claro — envio de template aprovado ainda não é suportado (backlog). Na
@@ -143,38 +143,26 @@ disponível mesmo sem lead/cliente vinculado, cumulativo (nunca editado/apagado 
 bloqueados em `crm-api/index.ts`), escopo de acesso idêntico ao de `mensagens_atendimento`
 (via conversa → lead → unidade/posse, `access-scope.ts`). Coluna `tipo` (`'usuario'` default |
 `'sistema'`, `20261106100000_add_crm_atendente_conversa.sql`) distingue nota manual de registro
-automático — hoje só gerado pela transferência de atendente abaixo; cliente nunca grava `tipo`
+automático — hoje só gerado pela transferência de atendimento abaixo; cliente nunca grava `tipo`
 diretamente (fora de `allowedFields`).
 
-`conversas_atendimento.atendente_id` (mesma migration) é quem está **tocando a conversa agora**,
-independente do `responsavel_id` do lead (card "Transferência de conversa entre atendentes", Fase
-1 do roadmap) — um vendedor pode ser responsável pelo lead e outro atendente pode estar na
-conversa no momento. Troca via action dedicada `transferir_atendimento` (não pelo `update`
-genérico): valida acesso à conversa, valida que o novo atendente é um colaborador ativo, grava
-`atendente_id` e insere automaticamente uma `notas_conversa` com `tipo = 'sistema'` registrando a
-transferência. Seletor no painel lateral (`TransferirAtendente` em `ConversaPainelLateral.jsx`)
-reaproveita `list_responsaveis`/`Responsavel.list()`, mesma fonte do campo "Responsável" do
-`LeadForm`.
-
-**Fila automática de atendimento** (card "Fila/distribuição automática de conversas", Fase 1,
-`20261107100000_add_crm_fila_atendimento.sql`) atribui `atendente_id` ao criar uma conversa nova,
-espelhando o padrão de distribuição de leads (`prepare_lead_phase1`), com duas diferenças
-deliberadas: (1) **fila global, sem `unidade_id`** — `gestao_crm.configuracao_fila_atendimento`
-(singleton) + `gestao_crm.atendentes_fila` (por colaborador), já que uma conversa nova sem
-lead/cliente vinculado ainda não tem unidade; (2) **sem atendente elegível não bloqueia o
-INSERT** — diferente do trigger de lead (que lança exceção), a conversa é inbound do WhatsApp e
-simplesmente fica com `atendente_id = null`. Lógica no trigger `BEFORE INSERT`
-`gestao_crm.prepare_conversa_atendimento`, que só dispara na criação real: `whatsapp-api/index.ts`
-faz UPDATE (não INSERT) ao reabrir uma conversa de telefone já conhecido, então o atendente
-anterior é preservado. Estratégias `rodizio` (por `ultimo_atendimento_atribuido_em`) e
-`menor_carga` (por contagem de conversas `aberta`/`aguardando_humano`), com `pg_advisory_xact_lock`
-contra corrida entre conversas simultâneas — mesmos critérios de elegibilidade de
-`vendedores_distribuicao` (`ativo` na fila + `colaboradores.status <> 'inativo'`). Config em
-`ConfiguracaoDistribuicao.jsx`, aba "Atendimento" (ao lado da aba "Leads"): campos globais
-(`ativa`/`estrategia`/`limite_padrao_conversas_ativas`) só editáveis por `admin`
-(`save_fila_atendimento_config` rejeita gestor com 403); lista de atendentes (participação +
-limite individual) editável por `admin`/`gestor`, mas gestor só pode alterar colaboradores da
-própria unidade.
+**"Atendente da conversa" = "responsável do lead"** (decisão de produto, `20261210120000_unificar_atendente_lead.sql`):
+equipe pequena, sem papel de atendente distinto de vendedor — não existe mais `atendente_id`
+próprio de `conversas_atendimento`, nem fila de atendimento separada. Quem está tocando a conversa
+agora é sempre `leads.responsavel_id` do lead vinculado (`null` se a conversa não tiver lead ainda
+ou se o lead não tiver responsável). Troca via action `transferir_atendimento` (não pelo `update`
+genérico de conversa): exige que a conversa tenha `lead_id`, valida que o novo responsável é um
+colaborador ativo, grava `leads.responsavel_id` e insere automaticamente uma `notas_conversa` com
+`tipo = 'sistema'` registrando a transferência. Seletor no painel lateral (`TransferirAtendente` em
+`ConversaPainelLateral.jsx`, só aparece com lead vinculado) reaproveita `list_responsaveis`/
+`Responsavel.list()`, mesma fonte do campo "Responsável" do `LeadForm`. Lead criado via WhatsApp
+(triagem de unidade, ver abaixo) passa a rodar a mesma distribuição automática de leads manuais —
+não existe mais a GUC `gestao_crm.skip_auto_distribution` setada por esse fluxo, nem a tabela
+`gestao_crm.configuracao_fila_atendimento`/`gestao_crm.atendentes_fila` (removidas). Caso de borda
+avaliado e descartado: conversa que escala pra humano sem nunca ter tido lead (triagem
+`desistido` sem nenhuma unidade descoberta) fica sem responsável até alguém abrir manualmente e
+resolver — nunca ocorreu em produção, e criar lead nesse caso violaria a regra "unidade é
+obrigatória" de `prepare_lead_phase1()`.
 
 **Status de entrega/leitura** (card "Status de entrega/leitura (✓✓)", Fase 2,
 `20261108100000_add_crm_mensagem_status.sql`) adiciona `mensagens_atendimento.status`
@@ -214,18 +202,34 @@ mensagem manual (`send_atendimento_mensagem`) e ao marcar como lida (`update` ge
 `20261119130000_crm_prepare_lead_phase1_skip_auto_distribution.sql`): como só existe 1 número de
 WhatsApp pra empresa inteira (não um por unidade), todo telefone sem lead **ativo** (nunca teve
 lead, ou o único que teve já fechou) recebe uma lista numerada de unidades em texto puro antes de
-qualquer resposta da IA; a resposta válida cria o lead automaticamente na unidade escolhida (sem
-`responsavel_id` — distribuição automática pulada via GUC `gestao_crm.skip_auto_distribution`).
+qualquer resposta da IA; a resposta válida cria o lead automaticamente na unidade escolhida e já
+roda a distribuição automática normal de leads (`prepare_lead_phase1`, mesmo rodízio/menor-carga
+por unidade de um lead manual — ver nota de unificação atendente/responsável acima).
 Pergunta sai de novo sempre que não houver lead ativo pra aquele telefone — `estado = 'resolvido'`
 não é permanente, é reavaliado a cada mensagem (lead fechou ganho/perdido, ou foi excluído como
-teste, conta como "sem lead ativo" de novo); só `estado = 'desistido'` é permanente (esgotou a
-tentativa de resposta válida, escalona pra atendente humano, `status = 'aguardando_humano'`, nunca
-mais pergunta automaticamente nessa conversa). **A lista só mostra unidades da empresa
-dona do número** (hoje Macom Mitsubishi) — exige `empresa_slug` no config da integração ativa
-(um `public.empresas.slug`); sem isso configurado, nunca lista todas as unidades sem filtro (cai
-no fallback de "sem lead automático"). Desligável via `triagem_unidade_ativa` no config da
-integração ativa (Console > Integrações). Ver `supabase/functions/whatsapp-api/README.md` para o
-fluxo completo.
+teste, conta como "sem lead ativo" de novo). **A lista só mostra unidades da empresa dona do
+número** (hoje Macom Mitsubishi) — exige `empresa_slug` no config da integração ativa (um
+`public.empresas.slug`); sem isso configurado, nunca lista todas as unidades sem filtro (cai no
+fallback de "sem lead automático"). Desligável via `triagem_unidade_ativa` no config da integração
+ativa (Console > Integrações). Ver `supabase/functions/whatsapp-api/README.md` para o fluxo
+completo.
+
+**Fallback quando a unidade não é descoberta** (teste real 2026-12-10 revelou o buraco): o
+cliente tem até `TRIAGEM_MAX_TENTATIVAS` (3) respostas erradas antes de desistir (era 1 — curto
+demais, caía direto no limbo). Ao esgotar (ou quando não há nenhuma unidade pra perguntar),
+`resolverSemUnidadeDescoberta()` marca `estado = 'desistido'`/`status = 'aguardando_humano'` (sem
+criar lead) e dispara notificação push no sino do CRM (`notificar()`, `_shared/notificacoes.ts`,
+destinatários = todo `nivel_acesso = 'admin'` do sistema `crm`), com `link` abrindo direto a
+conversa no Atendimento (`/atendimento?telefone=...`, mesmo deep-link que a tela já resolve). O
+admin abre a conversa pelo link e usa o botão "Criar lead a partir do contato" já existente
+(`ConversaPainelLateral.jsx`) pra criar o lead escolhendo a unidade real — distribuição automática
+normal acontece nessa hora. Chegou a existir uma versão que criava o lead automaticamente numa
+unidade virtual "Triagem (unidade a confirmar)" — descartada: além de ter causado um bug real (a
+unidade apareceu como opção no menu de triagem do cliente, por `listUnidadesParaTriagem` não
+filtrar `ativo`), é complexidade desnecessária quando travar a conversa e notificar já resolve
+sem deixar unidade fantasma nem lead pra mover depois (ver
+`20261211140000_crm_remover_unidade_triagem_fallback.sql`, que desfez a unidade virtual já criada
+em produção pela migration anterior).
 
 `mensagens_rapidas` (`20261117100000_add_crm_mensagens_rapidas.sql`) é o cadastro de respostas
 prontas do composer (botão de raio) — catálogo global de equipe, sem `unidade_id`/posse e sem

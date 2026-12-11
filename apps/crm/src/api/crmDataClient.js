@@ -1565,15 +1565,6 @@ const DistribuicaoRepository = {
   },
 };
 
-const FilaAtendimentoRepository = {
-  async getConfig() {
-    return crmApi.fila_atendimento.getConfig();
-  },
-  async saveConfig(data) {
-    return crmApi.fila_atendimento.saveConfig(data);
-  },
-};
-
 // resultado = 'venda_realizada' exige criar a venda na mesma chamada (ver
 // 20261202120000_crm_activity_venda_realizada_requires_venda.sql): sem isso o lead nao e mais
 // convertido pela conclusao da atividade. Reaproveitado por create() e update() -- a atividade
@@ -1709,7 +1700,6 @@ export const crmDataClient = {
     Lead: LeadRepository,
     Responsavel: ResponsavelRepository,
     Distribuicao: DistribuicaoRepository,
-    FilaAtendimento: FilaAtendimentoRepository,
     VeiculoInteresse: VeiculoInteresseRepository,
     CategoriaVeiculo: CategoriaVeiculoRepository,
     OrigemLead: OrigemLeadRepository,

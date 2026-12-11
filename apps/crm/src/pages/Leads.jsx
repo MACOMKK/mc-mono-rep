@@ -61,7 +61,8 @@ const formatDateTime = (value) => value
 
 const createTempId = () => `temp-${Date.now()}-${Math.random().toString(36).slice(2)}`;
 
-const formatVehicleLabel = (vehicle = {}, fallback = '') => {
+const formatVehicleLabel = (vehicle, fallback = '') => {
+  vehicle = vehicle || {};
   const label = [
     vehicle.marca,
     vehicle.modelo,

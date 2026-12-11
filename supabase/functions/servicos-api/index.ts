@@ -1242,6 +1242,11 @@ async function notifyAprovadorNovaSolicitacao(row: Record<string, unknown>, titu
 // pra auditoria/depuracao, mas nao "polui" a fila de quem realmente paga).
 async function notifyFinanceirosSolicitacaoAprovada(row: Record<string, unknown>, autorId: string) {
   const ehTeste = row.eh_teste === true;
+  // Dinheiro restrito (getRestringeVisibilidadeDinheiro) ja bloqueia o acesso do contas_a_pagar
+  // a solicitacao em canAccessSolicitacao -- nesse caso nem notifica esse papel, pra nao mandar
+  // aviso de algo que ele nao vai conseguir abrir.
+  const restringeDinheiro = row.forma_pagamento === 'dinheiro' && (await getRestringeVisibilidadeDinheiro());
+  const papeisFuncionais = restringeDinheiro ? "pm.papel = 'financeiro'" : "pm.papel in ('financeiro', 'contas_a_pagar')";
   const financeiros = await sql!.unsafe(
     `
       select distinct aus.colaborador_id, pm.papel
@@ -1249,7 +1254,7 @@ async function notifyFinanceirosSolicitacaoAprovada(row: Record<string, unknown>
       join public.sistemas s on s.id = aus.sistema_id
       left join ${SERVICOS_SCHEMA}.permissoes_modulo pm on pm.colaborador_id = aus.colaborador_id and pm.modulo = 'financeiro'
       where s.slug = $1 and s.ativo = true and aus.ativo = true
-        and (aus.nivel_acesso = 'admin'${ehTeste ? '' : " or pm.papel in ('financeiro', 'contas_a_pagar')"});
+        and (aus.nivel_acesso = 'admin'${ehTeste ? '' : ` or ${papeisFuncionais}`});
     `,
     [SERVICOS_SYSTEM_SLUG],
   );
