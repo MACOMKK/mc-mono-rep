@@ -5,7 +5,6 @@ import { loadIntegracaoCredenciais } from '../_shared/integracoes.ts';
 import {
   sendWhatsappMessageMeta,
   sendWhatsappMessageEvolution,
-  extractWhatsappMessageId,
   type WhatsappProvider,
 } from '../_shared/whatsapp.ts';
 import { downloadMediaMeta, downloadMediaEvolution, uploadMedia, type MediaTipo } from '../_shared/whatsappMedia.ts';
@@ -57,9 +56,9 @@ function truncatePreview(text: string, maxLength = 140) {
 
 // Agenda uma promise pra rodar depois da resposta do webhook (EdgeRuntime.waitUntil), sem
 // atrasar nem a resposta nem segurar a conexao do pool de Postgres (createSql, max: 3,
-// compartilhado entre invocacoes) presa em fetches externos (IA, envio de WhatsApp) -- usado
-// tanto pelo log de diagnostico quanto pela resposta automatica (triagem + IA), que nao precisam
-// terminar antes de confirmar o recebimento ao provedor.
+// compartilhado entre invocacoes) presa em fetches externos (envio de WhatsApp) -- usado tanto
+// pelo log de diagnostico quanto pela triagem de unidade, que nao precisam terminar antes de
+// confirmar o recebimento ao provedor.
 function scheduleBackground(promise: Promise<unknown>) {
   const waitUntil = (globalThis as { EdgeRuntime?: { waitUntil: (p: Promise<unknown>) => void } })
     .EdgeRuntime?.waitUntil;
@@ -69,11 +68,6 @@ function scheduleBackground(promise: Promise<unknown>) {
   }
   return promise;
 }
-
-// A OpenAI pode responder lenta em picos de carga; sem timeout, isso travaria a invocacao (e a
-// conexao do pool) indefinidamente -- mesmo espirito do WHATSAPP_SEND_TIMEOUT_MS em
-// _shared/whatsapp.ts.
-const OPENAI_TIMEOUT_MS = 20_000;
 
 // Pergunta de triagem de unidade (primeiro contato sem lead ativo) -- ver comentario no bloco
 // "if (!conversa)" mais abaixo e a migration 20261119120000_add_crm_triagem_unidade_whatsapp.sql.
@@ -609,46 +603,6 @@ function extractStatusUpdatesEvolution(payload: any): StatusUpdate[] {
   return updates;
 }
 
-async function callAi(openaiApiKey: string, history: { autor: string; conteudo: string }[]) {
-  const messages = [
-    {
-      role: 'system',
-      content:
-        'Voce e um assistente de atendimento via WhatsApp de uma concessionaria. Responda de forma breve, cordial e objetiva em portugues.',
-    },
-    ...history.map((item) => ({
-      role: item.autor === 'cliente' ? 'user' : 'assistant',
-      content: item.conteudo,
-    })),
-  ];
-
-  const response = await fetch('https://api.openai.com/v1/chat/completions', {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${openaiApiKey}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      model: 'gpt-4o-mini',
-      messages,
-      temperature: 0.4,
-    }),
-    signal: AbortSignal.timeout(OPENAI_TIMEOUT_MS),
-  });
-
-  const data = await response.json();
-  if (!response.ok) {
-    throw new Error(data?.error?.message || 'Falha ao consultar a IA.');
-  }
-
-  const reply = data?.choices?.[0]?.message?.content;
-  if (typeof reply !== 'string' || !reply.trim()) {
-    throw new Error('Resposta vazia da IA.');
-  }
-
-  return reply.trim();
-}
-
 serve(async (req) => {
   const webhookReceivedAt = new Date().toISOString();
   const corsHeaders = buildCorsHeaders(req);
@@ -657,7 +611,6 @@ serve(async (req) => {
     return new Response('ok', { headers: corsHeaders });
   }
 
-  const OPENAI_API_KEY = Deno.env.get('OPENAI_API_KEY');
   const SUPABASE_URL = Deno.env.get('SUPABASE_URL');
   const SUPABASE_SERVICE_ROLE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY');
 
@@ -993,13 +946,13 @@ serve(async (req) => {
 
       results.push({ messageId: incoming.messageId, status: 'recebido' });
 
-      // Triagem de unidade + resposta automatica da IA -- nada disso precisa terminar antes de
-      // confirmar o recebimento ao provedor (a mensagem do cliente ja foi gravada acima, e e'
-      // isso que o Realtime do frontend esta esperando). Roda em background (scheduleBackground)
-      // pra nao segurar a conexao do pool (createSql, max: 3, compartilhado entre invocacoes)
-      // presa em fetches externos (IA, envio de WhatsApp) por varios segundos -- era isso que
-      // atrasava a proxima mensagem (de qualquer conversa) a conseguir conexao pra gravar,
-      // sobretudo em producao com varias conversas simultaneas. Funcao local fecha sobre
+      // Triagem de unidade -- nao precisa terminar antes de confirmar o recebimento ao provedor
+      // (a mensagem do cliente ja foi gravada acima, e e' isso que o Realtime do frontend esta
+      // esperando). Roda em background (scheduleBackground) pra nao segurar a conexao do pool
+      // (createSql, max: 3, compartilhado entre invocacoes) presa em fetches externos (envio de
+      // WhatsApp) por varios segundos -- era isso que atrasava a proxima mensagem (de qualquer
+      // conversa) a conseguir conexao pra gravar, sobretudo em producao com varias conversas
+      // simultaneas. Funcao local fecha sobre
       // `conversa`/`incoming`/`telefoneNormalizado` desta iteracao do loop (cada iteracao do
       // for...of tem seu proprio binding de `let conversa`, sem closure compartilhada entre
       // mensagens).
@@ -1182,49 +1135,11 @@ serve(async (req) => {
           // nada, e a mensagem do contato ja foi registrada normalmente acima.
         }
 
+        // Sem resposta automatica alem da triagem de unidade hoje: se ela nao tratou a mensagem
+        // (`triagemHandled`), ou a conversa ja esta escalada para humano, nao ha mais nada a
+        // fazer aqui.
         if (triagemHandled) return;
-
-        // Conversa ja escalada para humano: nao responder automaticamente.
         if (conversa.status === 'aguardando_humano') return;
-
-        // Midia sem legenda (ou localizacao, que nunca tem "legenda") nao tem o que a IA responda
-        // com contexto -- deixa so' registrado, igual a uma mensagem escalada (nao gera resposta
-        // automatica vazia/generica).
-        if ((incoming.media || incoming.location) && !incoming.text) return;
-
-        if (!OPENAI_API_KEY || (!canSendViaMeta && !canSendViaEvolution)) return;
-
-        const historicoRows = await sql`
-          select autor, conteudo from gestao_crm.mensagens_atendimento
-          where conversa_id = ${conversa.id}
-          order by criado_em asc
-          limit 20
-        `;
-
-        const respostaIa = await callAi(OPENAI_API_KEY, historicoRows || []);
-
-        const sendResult = await enviarTextoSaida(respostaIa);
-        const sentMessageId = extractWhatsappMessageId(provider, sendResult);
-
-        await sql`
-          insert into gestao_crm.mensagens_atendimento (conversa_id, direcao, autor, conteudo, metadados)
-          values (
-            ${conversa.id},
-            'saida',
-            'ia',
-            ${respostaIa},
-            ${sql.json(sentMessageId ? { whatsapp_message_id: sentMessageId } : {})}
-          )
-        `;
-
-        await sql`
-          update gestao_crm.conversas_atendimento
-          set ultima_mensagem_em = now(),
-              ultima_mensagem_preview = ${truncatePreview(respostaIa)},
-              nao_lida = true,
-              mensagens_nao_lidas_count = mensagens_nao_lidas_count + 1
-          where id = ${conversa.id}
-        `;
       }
 
       scheduleBackground(

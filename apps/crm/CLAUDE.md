@@ -69,7 +69,7 @@ uma única empresa. Se o produto virar multiempresa, todos precisam ganhar `empr
 por empresa + `unique (empresa_id, nome)` no lugar de `unique (nome)`/`unique (modelo_id, nome)`).
 `veiculos_estoque`/`public.veiculos` entram na mesma decisão se isso acontecer.
 | `configuracoes_distribuicao` / `vendedores_distribuicao` | regras de distribuição automática de leads |
-| `conversas_atendimento` / `mensagens_atendimento` | chat de atendimento via WhatsApp + IA (módulo "Atendimento") |
+| `conversas_atendimento` / `mensagens_atendimento` | chat de atendimento via WhatsApp (módulo "Atendimento") |
 | `pipelines` / `etapas_pipeline` | funis configuráveis (tela `/configuracoes/pipelines`). **Migração para etapas concluída** (`PLANO_LEADS_PIPELINE.local.md`, raiz). Fases 2.0/2.1 (`20261002140000_link_crm_leads_etapas_pipeline.sql`): `leads` ganhou `pipeline_id`, `etapa_id` (FK `on delete restrict`) e `etapa_tipo` (cópia de `etapas_pipeline.tipo` para índice parcial), e `etapas_pipeline` ganhou `tipo` (`em_andamento`/`ganho`/`perdido`). `etapas_pipeline.chave_sistema` (nullable) marca etapas de sistema, protegidas por `gestao_crm.protect_crm_pipeline_sistema()`: nome/cor editáveis, mas não dá para excluir, trocar de pipeline, remover a chave, trocar o `tipo`, inativar nem inverter a ordem relativa entre elas (novo < tentativa_contato < em_contato < qualificado < negociacao < convertido/perdido; etapas livres ficam em qualquer posição). Etapa com leads não pode ser excluída, inativada, nem trocar de `tipo` ou pipeline (`validate_etapa_pipeline_leads()`). O pipeline `padrao = true` (seed "Comercial") não pode ser excluído. **Fase 2.2** (`20261002150000`…`20261002220000`): as regras de negócio passaram a ler a etapa — motivo exigido por `chave_sistema='qualificado'` ou `tipo in (ganho, perdido)` (validado contra `motivos_status.aplica_em`, só quando etapa/motivo mudam), trava de ganho por `tipo='ganho'`, atividades movem o lead por `chave_sistema` com elegibilidade por `ordem`, cliente vira 'cliente' ao entrar em etapa de ganho, histórico grava a troca de etapa, índices parciais sobre `etapa_tipo` ("1 lead ativo por cliente **e pipeline**"). **Fases 2.4/2.5**: `crm-api` aceita `etapa_id`/`pipeline_id`, distribuição e `cancel_venda` por etapa; o front posiciona o lead por `etapa_id` (`hooks/usePipelineEtapas.js` + seletores em `lib/leadStatus.js`), Kanban com colunas = etapas ativas. **Fase 2.6 — corte do legado** (`20261015120000_crm_corte_leads_status.sql`): `leads.status` e `motivos_status.status` foram **removidos** (coluna dropada, não só descontinuada) — `sync_lead_etapa_status()` passou a resolver só `pipeline_id`/`etapa_id`/`etapa_tipo`, sem nenhuma leitura/escrita de `status`; `motivos_status` passou a usar só `aplica_em` (`unique (aplica_em, nome)`). `chave_sistema`/`tipo` continuam sendo a única fonte de verdade lida por todas as regras |
 
 ## Agenda de Atividades
@@ -95,7 +95,7 @@ cai nos próximos 30 min; dedupe por `lembrete_ligacao_enviado_em`, zerado autom
 seu primeiro consumidor de sino in-app (`NotificationBell` em `Navbar.jsx`, via
 `useNotificacoes` de `@macom/notifications`) — sem Web Push por enquanto.
 
-## Atendimento (WhatsApp + IA)
+## Atendimento (WhatsApp)
 
 Módulo completo em produção (rótulo "Atendimento" no Navbar, rota `/atendimento` — `/atendimentos`
 plural é redirect pra `/atividades`, não confundir). Página `apps/crm/src/pages/Atendimento.jsx` +
@@ -129,12 +129,14 @@ clienteId }`): botão "Nova conversa" no Atendimento (`NovaConversaDialog.jsx`) 
 na ficha do lead (`LeadViewer.jsx`) e do cliente (`Clientes.jsx`), que navegam para
 `/atendimento?lead=<id>` / `?cliente=<id>` (também aceita `?telefone=`). Uma conversa por
 telefone: se já existe, reaproveita (reabre se `encerrada`); senão cria com vínculo lead > cliente,
-`status = 'aguardando_humano'` (IA pausada), mais nota de sistema registrando quem iniciou.
+`status = 'aguardando_humano'` (fora do escopo da triagem automática), mais nota de sistema
+registrando quem iniciou.
 A 1ª mensagem sai pelo `send_atendimento_mensagem` normal. Com a **Meta** (API oficial), texto
 livre só vale até 24h após a última mensagem do cliente: o `send_atendimento_mensagem` barra fora
 da janela com erro claro — envio de template aprovado ainda não é suportado (backlog). Na
-Evolution não há essa restrição. `mensagens_atendimento.autor` distingue `cliente`/`ia`/`humano`; conversa com
-`status = 'aguardando_humano'` pausa a resposta automática da IA.
+Evolution não há essa restrição. `mensagens_atendimento.autor` distingue `cliente`/`ia`/`humano`
+(`ia` hoje só é usado pelas mensagens da triagem de unidade abaixo — não há resposta automática
+de propósito geral); conversa com `status = 'aguardando_humano'` fica fora do escopo da triagem.
 
 `notas_conversa` (`conversa_id`, `colaborador_id`, `conteudo`, `criado_em`,
 `20261105110000_add_crm_notas_conversa.sql`) é o histórico de notas internas **da conversa**,
@@ -251,7 +253,7 @@ Evolution estiver ativa. `mensagens_atendimento.tipo_conteudo = 'localizacao'` g
 lat/long/nome/endereço em `metadados.location` (jsonb livre, sem colunas próprias) — tanto para
 o envio quanto para o recebimento (cliente compartilhando, voluntário ou em resposta ao pedido),
 tratado em `whatsapp-api/index.ts` (`extractIncomingMessagesMeta`/`Evolution`, mesmo caminho de
-mídia recebida, sem gerar resposta automática da IA).
+mídia recebida, sem gerar nenhuma resposta automática).
 
 ## Realtime
 

@@ -1,6 +1,6 @@
 import { crmApi } from '@macom/api-client/crmApi';
 
-// Camada de dados do módulo "Atendimento" (chat WhatsApp + IA).
+// Camada de dados do módulo "Atendimento" (chat WhatsApp).
 // Quem grava as conversas/mensagens é a Edge Function whatsapp-api (desacoplada, sem JWT de
 // usuário -- ver supabase/functions/whatsapp-api/README.md), mas a leitura/escrita do frontend
 // passa pelo crm-api, igual a todas as outras entidades de gestao_crm (crmDataClient.js):

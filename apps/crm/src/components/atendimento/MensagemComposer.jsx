@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Clock, FileText, Lock, MapPin, MapPinned, Mic, Paperclip, Plus, Settings, SendHorizontal, Smile, Sparkles, Square, Trash2, X, Zap } from 'lucide-react';
+import { Clock, FileText, Lock, MapPin, MapPinned, Mic, Paperclip, Plus, Settings, SendHorizontal, Smile, Square, Trash2, X, Zap } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { crmDataClient } from '@/api/crmDataClient';
 import { Button } from '@/components/ui/button';
@@ -690,18 +690,6 @@ export default function MensagemComposer({
           />
         )}
       </div>
-      {/* Sugestao de resposta por IA: visual, sem funcionalidade ainda. Escondido no mobile pra
-          nao disputar espaco com o campo de texto por um botao que ainda nao faz nada. */}
-      <Button
-        type="button"
-        variant="ghost"
-        size="icon"
-        className="hidden h-9 w-9 shrink-0 text-red-500 sm:inline-flex"
-        disabled
-        aria-label="Sugestao de IA (em breve)"
-      >
-        <Sparkles className="h-4 w-4" />
-      </Button>
       {isRecording && (
         <Button
           type="button"

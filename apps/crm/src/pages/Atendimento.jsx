@@ -543,7 +543,7 @@ export default function Atendimento() {
       toast({
         title: created ? 'Conversa iniciada' : 'Conversa aberta',
         description: created
-          ? 'Escreva a primeira mensagem. A IA fica pausada nesta conversa.'
+          ? 'Escreva a primeira mensagem.'
           : 'Já existia uma conversa com este número.',
       });
     },
@@ -573,7 +573,7 @@ export default function Atendimento() {
     mutationFn: () => atendimentoApi.assumirConversa(conversaId),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['conversas-atendimento'] });
-      toast({ title: 'Conversa assumida', description: 'A resposta automática da IA foi pausada.' });
+      toast({ title: 'Conversa assumida', description: 'Respostas automáticas pausadas.' });
     },
     onError: (error) => {
       toast({ title: 'Erro ao assumir conversa', description: error?.message, variant: 'destructive' });
