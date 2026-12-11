@@ -11,6 +11,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { toast } from '@/components/ui/use-toast';
 import { useDebouncedValue } from '@/hooks/useDebouncedValue';
 import { useAuth } from '@/lib/AuthContext';
+import { usePipelineEtapas } from '@/hooks/usePipelineEtapas';
 import LeadForm from '@/components/leads/LeadForm';
 
 const ETAPA_TIPO_LABEL = {
@@ -369,6 +370,12 @@ function VincularLeadPanel({ conversa }) {
     [origensLead],
   );
 
+  const { pipeline, etapasAtivas } = usePipelineEtapas({});
+  const etapaInicial = useMemo(
+    () => etapasAtivas.find((etapa) => etapa.id === pipeline?.etapa_inicial_id) || etapasAtivas[0] || null,
+    [etapasAtivas, pipeline],
+  );
+
   const leadsFiltrados = useMemo(() => {
     const termo = buscaDebounced.trim().toLowerCase();
     const digitos = buscaDebounced.replace(/\D/g, '');
@@ -444,12 +451,15 @@ function VincularLeadPanel({ conversa }) {
           open={formAberto}
           onOpenChange={setFormAberto}
           responsaveis={responsaveis}
+          defaultPipelineId={pipeline?.id}
           lead={{
-            nome: '',
+            nome: conversa.cliente_nome || '',
             telefone: toLeadPhoneFormat(conversa.telefone_normalizado),
             email: '',
             cpf_cnpj: '',
             origem_id: origemWhatsappId,
+            pipeline_id: pipeline?.id,
+            etapa_id: etapaInicial?.id,
             modelo_interesse: '',
             veiculo_interesse: {
               marca: '',
